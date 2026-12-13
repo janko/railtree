@@ -64,6 +64,10 @@ module RailsWorktree
             next
           end
 
+          # Orca may archive again before removing the checkout. Keep its
+          # verified cluster and roles until prune confirms removal.
+          next if action == "archive"
+
           if path == @root && action == "prepare"
             entries[path] = live.fetch(path)
           else

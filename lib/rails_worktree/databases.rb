@@ -11,8 +11,8 @@ module RailsWorktree
       registry.run(action) do |entry, verify|
         identity = entry.fetch("identity")
         unless entry["server"]
-          raise Error, "No recorded PostgreSQL server for #{identity}. Run bin/worktree --skip-server with prune enabled " \
-            "in the original checkout, or review the orphan manually if it is gone."
+          raise Error, "No recorded PostgreSQL server for #{identity}. Cannot verify whether its databases are already absent. " \
+            "Run bin/worktree --skip-server with prune enabled in the original checkout, or review the orphan manually if it is gone."
         end
         new(identity, roles: entry.fetch("databases"), server: entry.fetch("server")).drop!(&verify)
       end
@@ -82,7 +82,10 @@ module RailsWorktree
       begin
         remaining = inventory
         yield
-        return if remaining.empty?
+        if remaining.empty?
+          puts "Worktree databases for #{@primary} are already absent on the verified PostgreSQL server."
+          return
+        end
         remaining.each { |name, oid| verify_environment!(name, oid) }
         callback = Rails.application.config.rails_worktree.before_database_drop
         if callback && remaining.key?(@primary)

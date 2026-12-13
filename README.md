@@ -164,6 +164,15 @@ previous occupant of a path from an existing checkout on first rollout.
 Before removing a linked checkout, stop its servers, workers and database clients, then
 run `bin/worktree archive` inside it. This deletes its databases and clears the setup
 marker. It refuses the main checkout and never removes files from the working tree.
+
+You can run `archive` manually and then let Orca run it again. The registration keeps
+the original PostgreSQL cluster and roles. If the databases are already absent on that
+cluster, the command succeeds without repeating the callback. A missing or mismatched
+cluster still stops cleanup. To resume work instead, run `bin/worktree --skip-server`
+to prepare the databases again.
+
+After the checkout disappears from Git and disk, the next prune verifies the database
+set is gone and removes the registration.
 Orca can skip the archive hook during automatic deletion. Run `bin/worktree prune` from
 any checkout for immediate cleanup. Both explicit commands require development and
 can clean up previously prepared registrations even after automatic pruning is disabled.

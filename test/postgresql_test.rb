@@ -103,12 +103,57 @@ class PostgreSQLTest < Minitest::Test
 
   def test_legacy_registration_requires_setup_on_the_original_checkout_before_cleanup
     @registry.run("prune")
+    assert_failure(/No recorded PostgreSQL server/, @linked, "archive")
     create(database("development"))
     assert_failure(/No recorded PostgreSQL server/, @linked, "archive")
     assert_includes names, database("development")
     run_ok(@linked, "--skip-server")
     run_ok(@linked, "archive")
     refute_includes names, database("development")
+  end
+
+  def test_manual_archive_then_orca_archive_verifies_the_same_cluster_without_repeating_the_callback
+    register_linked
+    primary = database("development")
+    create(primary, token: "released once")
+    env = { "CALLBACK" => "yes" }
+
+    run_ok(@linked, "archive", env:)
+    refute_includes names, primary
+    output = run_ok(@linked, "archive", env:)
+    assert_includes output, "already absent"
+    refute_includes output, "Dropped"
+    assert_equal "released once\n", File.read(@events)
+
+    yaml = File.join(@linked, "config/database.yml")
+    File.write(yaml, File.read(yaml).sub(@socket, "remote.invalid"))
+    assert_failure(/remote or ambiguous/, @linked, "archive", env:)
+    remove_linked
+    assert_equal [ @linked ], @registry.run("prune")
+    run_ok(@main, "prune", env:)
+    assert_empty @registry.run("prune")
+    assert_equal "released once\n", File.read(@events)
+  end
+
+  def test_archived_checkout_can_be_prepared_again_or_replaced_at_the_same_path
+    run_ok(@linked, "--skip-server")
+    marker = @tree.git_path(RailsWorktree::Setup::MARKER)
+    instance = @tree.git_path("#{@app}-instance")
+    original = File.read(instance)
+    run_ok(@linked, "archive")
+    refute File.exist?(marker)
+    run_ok(@linked, "--agent-hook")
+    assert File.exist?(marker)
+    assert_equal original, File.read(instance)
+    assert_includes names, database("development")
+
+    run_ok(@linked, "archive")
+    remove_linked
+    git(@main, "worktree", "add", "--quiet", "--detach", @linked)
+    write_app(@linked)
+    run_ok(@linked, "--skip-server")
+    refute_equal original, File.read(@tree.git_path("#{@app}-instance"))
+    assert_includes names, database("development")
   end
 
   def test_prunes_only_the_registered_set_and_runs_the_callback_on_its_primary
@@ -184,6 +229,7 @@ class PostgreSQLTest < Minitest::Test
     assert_empty names & [ primary, worker ]
     refute File.exist?(@tree.git_path(RailsWorktree::Setup::MARKER))
     remove_linked
+    run_ok(@main, "prune")
     assert_empty @registry.run("prune")
   end
 

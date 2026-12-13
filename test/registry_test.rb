@@ -33,6 +33,22 @@ class RegistryTest < Minitest::Test
     assert_equal before, entries
   end
 
+  def test_archive_preserves_server_and_roles_until_prune_confirms_removal
+    @linked_registry.run("prepare")
+    @linked_registry.record_setup("123456", %w[queue cable])
+    original = entries.fetch(@linked)
+
+    2.times do
+      @linked_registry.run("archive") { |entry| assert_equal original, entry }
+      @registry.run("prune") { flunk }
+      assert_equal original, entries.fetch(@linked)
+    end
+
+    git(@main, "worktree", "remove", @linked)
+    @registry.run("prune") { |entry| assert_equal original, entry }
+    assert_empty entries
+  end
+
   def test_requires_both_git_and_filesystem_removal
     @registry.run("prune")
     File.rename(@linked, "#{@linked}-away")

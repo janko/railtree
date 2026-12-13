@@ -20,6 +20,11 @@ module RailsWorktree
     end
 
     def run(arguments)
+      action = arguments.find { |argument| %w[prune archive].include?(argument) }
+      if action
+        raise Error, "Usage: bin/worktree #{action}" unless arguments.one?
+        raise Error, "Worktree cleanup requires development" unless development?
+      end
       arguments = arguments.dup
       agent_hook = arguments.delete("--agent-hook")
       reset = arguments.include?("--reset")
@@ -28,12 +33,22 @@ module RailsWorktree
       Dir.chdir(root) do
         @config = Config.load(root)
         @worktree = GitWorktree.new(root)
+        raise Error, "Only a linked worktree can be archived" if action == "archive" && !worktree.linked?
         return if agent_hook && !needs_agent_setup?
 
         summary = $stdout
         $stdout = $stderr if agent_hook
 
-        prepare(reset:)
+        with_checkout_lock(action) do
+          return if agent_hook && !needs_agent_setup?
+          link_files if development?
+          if action
+            cleanup(action)
+            FileUtils.rm_f(worktree.git_path(MARKER)) if action == "archive"
+            return
+          end
+          prepare(reset:)
+        end
         report(summary)
 
         unless skip_server
@@ -61,9 +76,38 @@ module RailsWorktree
         linked_development? && !File.exist?(worktree.git_path(MARKER))
       end
 
+      # Do not hold the shared registry lock during migrations or seeding.
+      def with_checkout_lock(action)
+        return yield unless linked_development? && (action == "archive" || (config.prune? && !action))
+
+        File.open(worktree.git_path("#{config.name}-setup.lock"), "a") do |lock|
+          raise Error, "Cannot lock worktree setup" unless lock.flock(File::LOCK_EX)
+          yield
+        end
+      end
+
+      def cleanup(action)
+        require_relative "registry"
+        registry = Registry.new(worktree, config)
+        targets = registry.run(action)
+        return if targets.empty?
+
+        runner = 'require "rails_worktree/databases"; RailsWorktree::Databases.run(ARGV.fetch(0))'
+        success = system({ "RAILS_ENV" => "development" }, "bin/rails", "runner", runner, action, out: :err)
+        if action == "prepare"
+          # A failed boot can be tolerated only if this instance owns its registration.
+          if registry.run(action).include?(worktree.root)
+            raise Error, "Previous checkout cleanup failed. Resolve the problem and retry bin/worktree."
+          end
+          warn "Orphan cleanup failed. Retry bin/worktree prune." unless success
+        elsif !success
+          raise Error, "Worktree #{action} failed"
+        end
+      end
+
       def prepare(reset:)
-        link_files if development?
         @app_url = Portless.url(config.service_name(worktree)) if development?
+        cleanup("prepare") if config.prune? && linked_development?
 
         # Child processes inherit file descriptors, so send their output where ours goes.
         out = $stdout.equal?($stderr) ? :err : :out

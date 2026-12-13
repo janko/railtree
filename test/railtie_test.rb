@@ -69,6 +69,12 @@ class RailtieTest < Minitest::Test
     assert_equal "session_id", result.fetch("cookie")
   end
 
+  def test_sqlite_cleanup_is_refused_without_loading_pg
+    output, status = boot_process(@linked, "TEST_CLEANUP" => "1")
+    assert status.success?, output
+    assert_includes output, "Worktree cleanup supports PostgreSQL only"
+  end
+
   private
     def write_app(path)
       FileUtils.mkdir_p(File.join(path, "config"))
@@ -115,6 +121,15 @@ class RailtieTest < Minitest::Test
         end
         Rails.application.initialize!
         ActiveRecord::Base
+        if ENV["TEST_CLEANUP"]
+          require "rails_worktree/databases"
+          begin
+            RailsWorktree::Databases.new(RailsWorktree.identity).drop! { raise "unexpected drop" }
+          rescue RailsWorktree::Error => error
+            puts error.message
+          end
+          raise "Loaded pg for SQLite" if defined?(PG)
+        end
 
         configurations = ActiveRecord::Base.configurations
         puts JSON.generate(

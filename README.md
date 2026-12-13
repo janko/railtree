@@ -72,7 +72,8 @@ config.x.authentication_cookie_name = RailsWorktree.suffixed(:session_id)
 ```yaml
 # config/worktree.yml
 name: myapp                  # database prefix and Portless service name
-databases: [queue, cable]    # extra development databases, listed in setup output
+databases: [queue, cable]    # extra development databases for setup output and cleanup
+prune: false                 # automatically clean up registered PostgreSQL worktrees
 link_files: [config/master.key]
 require_master_key: false    # fail setup when no key is linked or set in RAILS_MASTER_KEY
 seed: false                  # run db:seed after setup (skipped with --reset)
@@ -96,6 +97,8 @@ bin/worktree                 set up, then start bin/dev
 bin/worktree --skip-server   set up only
 bin/worktree --reset         rebuild development and test databases
 bin/worktree --agent-hook    set up a linked worktree once; no-op elsewhere
+bin/worktree prune           remove registered orphan databases from this clone
+bin/worktree archive         remove this linked checkout's databases before removal
 ```
 
 `--agent-hook` sends progress to stderr and a summary (databases, URL) to stdout, which Claude
@@ -111,9 +114,112 @@ setup, so worktrees already set up by Orca, Codex, or by hand are not set up aga
   main checkout through `git worktree list`.
 - **Orca**: `setupAgentStartupPolicy: wait-for-setup` holds the agent until setup succeeds.
 
-## Cleanup
+## PostgreSQL cleanup
 
-Drop a worktree's databases before removing it:
+Automatic pruning is off by default. For a new app, enable it with
+
+```bash
+bin/rails generate rails_worktree:install --app-name myapp --prune
+```
+
+The app must use the PostgreSQL adapter with its own `pg` gem. SQLite apps can continue
+using the normal setup and isolation features without installing `pg`. Leave pruning off
+for SQLite and other adapters.
+
+### Upgrading an existing app
+
+Update the gem and keep your customized files. There is no need to rerun the generator,
+edit Rails' `bin/setup`, or change a `bin/worktree` that already delegates to
+`RailsWorktree::Setup.new(APP_ROOT).run(ARGV)`.
+
+1. Keep the existing app name in `config/worktree.yml`. List every additional development
+   role under `databases` and add `prune: true`.
+2. Configure the callback below first if the app needs to release external resources.
+3. For Orca, add the archive script alongside the existing setup script in `orca.yaml`.
+
+```yaml
+scripts:
+  setup: |
+    #!/usr/bin/env bash
+    bin/worktree --skip-server
+  archive: |
+    #!/usr/bin/env bash
+    bin/worktree archive
+setupAgentStartupPolicy: wait-for-setup
+```
+
+Run `bin/worktree prune` once from the main checkout to register existing linked
+checkouts **and delete any verified, previously registered orphans**. Older databases
+with no registration are left alone. Review them manually. Setup cannot distinguish
+an unregistered previous occupant of a path from an existing checkout on first rollout.
+
+### Lifecycle
+
+Before removing a linked checkout, stop its servers, workers and database clients, then
+run `bin/worktree archive` inside it. This deletes its databases and clears the setup
+marker. It refuses the main checkout and never removes files from the working tree.
+Orca can skip the archive hook during automatic deletion. Run `bin/worktree prune` from
+any checkout for immediate cleanup. Both explicit commands work independently of the
+automatic pruning setting and require development.
+
+With `prune: true`, linked development setup registers checkouts after linking credentials
+and prunes before `bin/setup` can run `db:prepare`. It skips the extra Rails boot when
+there are no candidates. A completed `--agent-hook` remains a no-op. Direct calls to
+`bin/setup` bypass this feature.
+
+Each clone records canonical checkout paths, database identities and instance UUIDs in
+`<name>-worktrees.json` in Git's common directory. Updates use a lock and atomic writes.
+The corresponding `<name>-instance` marker lives in each checkout's Git directory.
+Rerunning setup or switching branches preserves data. Only setup inside a replacement
+checkout can reclaim databases registered to the previous instance at the same path.
+
+### Before dropping databases
+
+To release resources recorded in the development primary, set a zero-argument callback
+in `config/environments/development.rb`. For example, an app that tracks preview servers
+could use
+
+```ruby
+config.rails_worktree.before_database_drop = -> {
+  PreviewResource.release_local_previews!
+}
+```
+
+Cleanup boots the calling checkout's code in development. After validating the set, it
+calls the hook once for the set before any drop. Models that inherit the application's
+primary connection use the targeted worktree's database. Models with independent
+connections keep those connections. The original primary configuration is restored
+afterward. Raise on failure to retain the databases and registration for retry.
+
+Make the callback safe to retry and tolerant of older schemas. An interruption after
+the callback but before the first drop can repeat it. The primary is dropped first.
+If it is already absent, cleanup skips the callback and verifies any remaining databases.
+This hook applies only to worktree cleanup, including archive. Ordinary Rails database
+tasks and `--reset` keep their existing behavior.
+
+### Safety and troubleshooting
+
+- Prune requires both Git and the filesystem to confirm removal. It skips unregistered
+  names, including databases from other clones. A missing directory still listed by Git
+  is preserved. Inspect `git worktree list --porcelain` and resolve stale worktree records
+  before retrying. Preserve registry files and instance markers.
+- Only exact names from `RailsWorktree.database` are eligible, covering the linked
+  development primary, the listed development roles, test, and numeric test workers
+  such as `_test_0` and `_test_15`. Main and production databases are excluded.
+- Development and test must share one local PostgreSQL server on a Unix socket or
+  loopback address. Cleanup uses the development role and the `postgres` maintenance
+  database. Check connection URL overrides, ownership and access if validation fails.
+- Every existing target must have matching Rails environment metadata. Missing or
+  unexpected metadata, an active connection, or changed ownership prevents cleanup.
+  The gem rechecks the inventory and never terminates sessions. Investigate the reported
+  database before retrying.
+- Failed registrations remain available for retry. An unrelated orphan failure warns
+  during setup. A failed replacement stops setup before migrations. Explicit cleanup
+  exits nonzero on failure. Retry `bin/worktree prune` for orphans, `bin/worktree archive`
+  for a live checkout, or `bin/worktree --skip-server` for a replacement.
+
+For apps without worktree cleanup, the manual Rails alternative from a **linked
+checkout only** is
 
 ```bash
 bin/rails db:drop
@@ -121,6 +227,11 @@ RAILS_ENV=test bin/rails db:drop
 ```
 
 ## Development
+
+Install the PostgreSQL server tools, including `pg_config`, to run integration tests.
+The suite starts a disposable socket-only cluster under a temporary directory, with
+separate test credentials. No existing application server or database is needed.
+Integration tests skip locally when the tools are missing and are required in CI.
 
 ```bash
 bundle install

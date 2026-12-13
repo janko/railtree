@@ -25,6 +25,7 @@ module RailsWorktree
       @link_files = Array(settings.fetch("link_files", [ MASTER_KEY ]))
       @require_master_key = settings.fetch("require_master_key", false)
       @seed = settings.fetch("seed", false)
+      @prune = settings["prune"] == true
       @notes = Array(settings.fetch("notes", []))
     end
 
@@ -35,6 +36,7 @@ module RailsWorktree
 
     def require_master_key? = @require_master_key
     def seed? = @seed
+    def prune? = @prune
 
     # Database name for an environment and role, isolated by worktree identity when given one.
     def database(environment, role = nil, identity: nil)

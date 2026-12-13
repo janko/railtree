@@ -12,9 +12,28 @@ module RailsWorktree
       git_paths.first != git_paths.last
     end
 
-    def identity
-      name = File.basename(root).downcase.gsub(/[^a-z0-9]+/, "_").sub(/\A_+/, "")[0, 12].sub(/_+\z/, "")
-      "#{name.empty? ? "worktree" : name}_#{digest}"
+    # Registry entries outlive their directories, so accept an already canonical path.
+    def self.identity_for(path)
+      name = File.basename(path).downcase.gsub(/[^a-z0-9]+/, "_").sub(/\A_+/, "")[0, 12].sub(/_+\z/, "")
+      "#{name.empty? ? "worktree" : name}_#{Digest::SHA256.hexdigest(path)[0, 8]}"
+    end
+
+    def identity = self.class.identity_for(root)
+
+    def git_dir = File.realpath(git_paths.first)
+
+    def common_dir
+      raise Error, "Not a Git checkout: #{root}" unless git_paths.last
+      File.realpath(git_paths.last)
+    end
+
+    def inventory
+      output = git_output("worktree", "list", "--porcelain", "-z")
+      records = output.split("\0\0").map { |record| record.split("\0") }
+      unless output.end_with?("\0\0") && records.any? && records.all? { |record| record.first&.start_with?("worktree ") }
+        raise Error, "Incomplete Git worktree inventory"
+      end
+      records
     end
 
     def service_name(base_name)
@@ -27,7 +46,7 @@ module RailsWorktree
       destination = File.join(root, relative_path)
       return false if File.exist?(destination) || File.symlink?(destination)
 
-      main = git_output("worktree", "list", "--porcelain", "-z").split("\0\0").first.split("\0")
+      main = inventory.first
       return false if main.include?("bare")
 
       source = File.join(main.first.delete_prefix("worktree "), relative_path)
@@ -43,10 +62,6 @@ module RailsWorktree
     end
 
     private
-      def digest
-        @digest ||= Digest::SHA256.hexdigest(root)[0, 8]
-      end
-
       def git_paths
         @git_paths ||= if File.exist?(File.join(root, ".git"))
           git_output("rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir").lines.map(&:chomp)
@@ -57,7 +72,7 @@ module RailsWorktree
 
       def git_output(*arguments)
         output = IO.popen([ "git", "-C", root, *arguments ], err: File::NULL, &:read)
-        raise "Cannot inspect Git worktree at #{root}; check that Git is installed and the checkout is intact" unless $?.success?
+        raise Error, "Cannot inspect Git worktree at #{root}; check that Git is installed and the checkout is intact" unless $?.success?
 
         output
       end

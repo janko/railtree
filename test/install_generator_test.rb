@@ -21,6 +21,8 @@ class InstallGeneratorTest < Minitest::Test
     assert File.executable?(file("bin/worktree"))
     assert File.executable?(file("bin/dev"))
     assert_includes File.read(file("orca.yaml")), "bin/worktree --skip-server"
+    refute_includes File.read(file("orca.yaml")), "archive"
+    refute YAML.safe_load_file(file("config/worktree.yml")).key?("prune")
     assert_includes File.read(file(".codex/environments/environment.toml")), "bin/worktree --skip-server"
     assert_includes File.read(file(".worktreeinclude")), "config/master.key"
     assert_includes File.read(file(".gitignore")), "/.claude/worktrees/"
@@ -30,6 +32,17 @@ class InstallGeneratorTest < Minitest::Test
     hook = settings.dig("hooks", "SessionStart", 0)
     assert_equal "startup", hook.fetch("matcher")
     assert_includes hook.dig("hooks", 0, "command"), "--agent-hook"
+  end
+
+  def test_prune_enables_setup_and_archive_without_changing_the_wrapper
+    generate("--prune")
+    assert_equal true, YAML.safe_load_file(file("config/worktree.yml")).fetch("prune")
+    orca = YAML.safe_load_file(file("orca.yaml"))
+    assert_equal "wait-for-setup", orca["setupAgentStartupPolicy"]
+    assert_equal "#!/usr/bin/env bash\nbin/worktree --skip-server\n", orca.dig("scripts", "setup")
+    assert_equal "#!/usr/bin/env bash\nbin/worktree archive\n", orca.dig("scripts", "archive")
+    refute_includes File.read(file("bin/worktree")), "archive"
+    refute File.exist?(file("bin/setup"))
   end
 
   def test_rerunning_does_not_duplicate_hooks_or_gitignore_entries

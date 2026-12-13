@@ -2,4 +2,9 @@ scripts:
   setup: |
     #!/usr/bin/env bash
     bin/worktree --skip-server
+<% if options[:prune] -%>
+  archive: |
+    #!/usr/bin/env bash
+    bin/worktree archive
+<% end -%>
 setupAgentStartupPolicy: wait-for-setup

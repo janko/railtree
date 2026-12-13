@@ -3,6 +3,31 @@ require "test_helper"
 class SetupTest < Minitest::Test
   include RepositoryFixture
 
+  def test_only_boolean_true_registers_on_setup_and_no_orphans_need_no_extra_rails_boot
+    registry = File.join(@main, ".git/app-worktrees.json")
+    [ {}, { "prune" => "false" }, { "prune" => false }, { "prune" => true } ].each do |settings|
+      prepare(@linked, settings)
+      output, status = run_script(@linked, "worktree", "--skip-server")
+      assert status.success?, output
+      assert_equal settings["prune"] == true, File.exist?(registry)
+      assert_equal [ "rails db:prepare" ], calls(@linked).grep(/\Arails /)
+      File.delete(File.join(@linked, "calls"))
+    end
+    assert_equal [ @linked ], JSON.parse(File.read(registry)).keys
+  end
+
+  def test_cleanup_refuses_main_archive_non_development_and_extra_arguments
+    prepare(@main)
+    prepare(@linked)
+    [ [ @main, ["archive"], {} ], [ @linked, ["prune", "--reset"], {} ],
+      [ @linked, ["archive"], { "RAILS_ENV" => "production" } ],
+      [ @linked, ["prune"], { "RAILS_ENV" => "test" } ] ].each do |path, args, variables|
+      output, status = run_script(path, "worktree", *args, variables:)
+      refute status.success?, output
+      refute File.exist?(File.join(path, "calls"))
+    end
+  end
+
   def test_prints_main_and_linked_urls_without_starting_a_server
     [ @main, @linked ].each do |path|
       prepare(path)

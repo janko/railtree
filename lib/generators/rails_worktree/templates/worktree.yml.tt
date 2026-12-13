@@ -2,6 +2,9 @@
 name: <%= app_name %>
 # Non-primary development databases, listed in bin/worktree output.
 databases: []
+<% if options[:prune] -%>
+prune: true
+<% end -%>
 # Gitignored files to symlink from the main checkout into new worktrees.
 link_files:
   - config/master.key

@@ -8,6 +8,7 @@ module RailsWorktree
       source_root File.expand_path("templates", __dir__)
 
       class_option :app_name, type: :string, desc: "Database prefix and Portless service name (defaults to the directory name)"
+      class_option :prune, type: :boolean, default: false, desc: "Prune orphaned PostgreSQL databases and add an Orca archive hook"
 
       # CLAUDE_PROJECT_DIR names the main checkout, so find the session's worktree from the hook's cwd.
       CLAUDE_HOOK = %q(ruby -rjson -e 'root = IO.popen(["git", "-C", JSON.parse($stdin.read).fetch("cwd"), "rev-parse", "--show-toplevel"], &:read).chomp; ) +

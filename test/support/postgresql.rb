@@ -5,8 +5,10 @@ require "open3"
 # database URLs, or default socket, even for teardown.
 module PostgreSQL
   def self.start
-    return @socket if @socket
+    @socket ||= start_cluster
+  end
 
+  def self.start_cluster
     bin = IO.popen([ "pg_config", "--bindir" ], &:read).strip
     initdb = File.join(bin, "initdb")
     return unless File.executable?(initdb)
@@ -22,7 +24,7 @@ module PostgreSQL
       system(control, "-D", data, "-w", "stop", out: File::NULL, exception: true)
       FileUtils.remove_entry(directory)
     end
-    @socket = directory
+    directory
   rescue Errno::ENOENT
     nil
   end
@@ -58,6 +60,13 @@ module PostgreSQL
 
   def config
     RailsWorktree::Config.new(@main, "name" => @app, "databases" => %w[queue cable])
+  end
+
+  # Tests that build databases directly also record their setup on this server.
+  def register_linked(tree = @tree)
+    @registry.run("prune")
+    server = @admin.exec("SELECT system_identifier FROM pg_control_system()").getvalue(0, 0)
+    RailsWorktree::Registry.new(tree, config).record_setup(server, config.databases)
   end
 
   def database(suffix, tree = @tree)

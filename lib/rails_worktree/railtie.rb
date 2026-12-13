@@ -40,6 +40,21 @@ module RailsWorktree
       end
     end
 
+    # Use the Rails processes already started by bin/setup and test preparation.
+    rake_tasks do
+      next unless ENV["RAILS_WORKTREE_SETUP"]
+
+      task = (Rake.application.top_level_tasks & %w[db:prepare db:reset]).first
+      next unless task
+
+      Rake::Task.define_task("db:load_config") do
+        if RailsWorktree.current && RailsWorktree.config.prune? && ENV["RAILS_WORKTREE_SETUP"] == RailsWorktree.identity
+          require_relative "databases"
+          Databases.new(RailsWorktree.identity).track_setup(Rake::Task[task])
+        end
+      end
+    end
+
     generators do
       require_relative "../generators/rails_worktree/install_generator"
     end

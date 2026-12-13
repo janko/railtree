@@ -16,12 +16,31 @@ module RailsWorktree
       @marker = "#{config.name}-instance"
     end
 
+    # Older registrations contain only the checkout identity and UUID. Only
+    # setup inside that same instance can bind it to a PostgreSQL cluster.
+    def record_setup(server, roles)
+      locked do |entries|
+        entry = entries.fetch(@root)
+        _, live = inventory
+        unless same_checkout?(entry, live.fetch(@root))
+          raise Error, "Checkout changed before database preparation"
+        end
+        if entry.key?("server") && entry["server"] != server
+          raise Error, "PostgreSQL server changed for #{@root}"
+        end
+
+        updated = entry.merge("server" => server, "databases" => entry.fetch("databases", []) | roles)
+        raise Error, "Invalid PostgreSQL server or roles for #{@root}" unless valid_database_settings?(updated)
+        return if entry == updated
+        entries[@root] = updated
+        save(entries)
+      end
+    end
+
     # Without a block, register live checkouts and check whether Rails is needed.
     # The Rails process repeats discovery under the same lock before doing any work.
     def run(action)
-      File.open("#{@file}.lock", "a") do |lock|
-        raise Error, "Cannot lock worktree registry" unless lock.flock(File::LOCK_EX)
-        entries = read
+      locked do |entries|
         paths, live = inventory(register: true)
         if (live.keys - entries.keys).any?
           live.each { |path, checkout| entries[path] ||= checkout }
@@ -37,7 +56,7 @@ module RailsWorktree
           verify = -> { verify!(path, entry, live[path], action) }
           begin
             verify.call
-            yield entry.fetch("identity"), verify
+            yield entry, verify
           rescue StandardError => error
             raise if path == @root
             warn "Could not clean up #{path}: #{error.message}"
@@ -54,11 +73,20 @@ module RailsWorktree
         end
         raise Error, "Some worktree databases could not be pruned" if failed && action != "prepare"
       end
-    rescue JSON::ParserError
-      raise Error, "Invalid worktree registry: #{@file}"
     end
 
     private
+      def locked
+        File.open("#{@file}.lock", "a") do |lock|
+          raise Error, "Cannot lock worktree registry" unless lock.flock(File::LOCK_EX)
+          yield read
+        end
+      end
+
+      def same_checkout?(entry, checkout)
+        entry.slice("identity", "instance") == checkout
+      end
+
       def candidates(action, entries, paths, live)
         if action == "archive"
           raise Error, "Only a linked worktree can be archived" unless live.key?(@root)
@@ -68,7 +96,7 @@ module RailsWorktree
         targets = []
         if action == "prepare"
           raise Error, "Missing current linked worktree" unless live.key?(@root)
-          targets << @root if entries[@root] != live[@root]
+          targets << @root unless same_checkout?(entries[@root], live[@root])
         end
         entries.each_key do |path|
           next if live.key?(path)
@@ -87,11 +115,21 @@ module RailsWorktree
         entries = JSON.parse(File.read(@file))
         unless entries.is_a?(Hash) && entries.all? { |path, entry|
           File.absolute_path(path) == path && entry.is_a?(Hash) &&
-            UUID.match?(entry["instance"].to_s) && entry["identity"] == GitWorktree.identity_for(path)
+            UUID.match?(entry["instance"].to_s) && entry["identity"] == GitWorktree.identity_for(path) &&
+            valid_database_settings?(entry)
         }
           raise Error, "Invalid worktree registration in #{@file}"
         end
         entries
+      rescue JSON::ParserError
+        raise Error, "Invalid worktree registry: #{@file}"
+      end
+
+      def valid_database_settings?(entry)
+        return true unless entry.key?("server") || entry.key?("databases")
+
+        entry["server"].is_a?(String) && entry["server"].match?(/\A\d+\z/) &&
+          entry["databases"].is_a?(Array) && entry["databases"].all? { |role| role.is_a?(String) && role.match?(/\A[a-z0-9_]+\z/) }
       end
 
       def save(entries)
@@ -148,8 +186,8 @@ module RailsWorktree
         elsif !checkout || live[path] != checkout
           raise Error, "Checkout changed during cleanup"
         elsif action == "archive"
-          raise Error, "Checkout registration changed" unless entry == checkout
-        elsif entry == checkout || !missing?(@tree.git_path(Setup::MARKER))
+          raise Error, "Checkout registration changed" unless same_checkout?(entry, checkout)
+        elsif same_checkout?(entry, checkout) || !missing?(@tree.git_path(Setup::MARKER))
           raise Error, "Cannot verify checkout replacement at #{path}"
         end
       end

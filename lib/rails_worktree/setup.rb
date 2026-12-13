@@ -112,9 +112,13 @@ module RailsWorktree
         # Child processes inherit file descriptors, so send their output where ours goes.
         out = $stdout.equal?($stderr) ? :err : :out
         setup_environment = linked_development? ? { "SKIP_TEST_DATABASE" => "1" } : {}
+        test_environment = { "RAILS_ENV" => "test" }
+        if config.prune? && linked_development?
+          setup_environment["RAILS_WORKTREE_SETUP"] = test_environment["RAILS_WORKTREE_SETUP"] = worktree.identity
+        end
         command(setup_environment, "bin/setup", "--skip-server", *("--reset" if reset), out:)
         command("bin/rails", "db:seed", out:) if config.seed? && !reset
-        command({ "RAILS_ENV" => "test" }, "bin/rails", reset ? "db:reset" : "db:prepare", out:) if linked_development?
+        command(test_environment, "bin/rails", reset ? "db:reset" : "db:prepare", out:) if linked_development?
 
         FileUtils.touch(worktree.git_path(MARKER)) if linked_development?
       end

@@ -43,7 +43,7 @@ class RegistryTest < Minitest::Test
     capture_io { @registry.run("prune") { flunk } }
     File.unlink(@linked)
     removed = []
-    2.times { @registry.run("prune") { |id| removed << id } }
+    2.times { @registry.run("prune") { |entry| removed << entry.fetch("identity") } }
     assert_equal [ @tree.identity ], removed
   end
 
@@ -58,7 +58,7 @@ class RegistryTest < Minitest::Test
     assert_raises(RuntimeError) { replacement.run("prepare") { raise "busy" } }
     assert_equal before, entries
     removed = []
-    2.times { replacement.run("prepare") { |id| removed << id } }
+    2.times { replacement.run("prepare") { |entry| removed << entry.fetch("identity") } }
     assert_equal [ @tree.identity ], removed
     refute_equal before, entries
   end
@@ -126,7 +126,7 @@ class RegistryTest < Minitest::Test
     end
     removed = Queue.new
     threads = [ [ @registry, "prune" ], [ @linked_registry, "prepare" ] ].map do |registry, action|
-      Thread.new { registry.run(action) { |id| removed << id } }
+      Thread.new { registry.run(action) { |entry| removed << entry.fetch("identity") } }
     end
     threads.each(&:value)
     assert_equal 1, removed.size

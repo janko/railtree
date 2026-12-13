@@ -7,8 +7,112 @@ class PostgreSQLTest < Minitest::Test
   include RepositoryFixture
   include PostgreSQL
 
-  def test_prunes_only_the_registered_set_and_runs_the_callback_on_its_primary
+  def test_callbacks_load_each_targets_column_types_and_restore_the_callers
+    second = "#{@linked}-uuid"
+    register_linked
+    git(@main, "worktree", "add", "--detach", second)
+    other = RailsWorktree::GitWorktree.new(second)
+    register_linked(other)
+    create(database("development", nil), token: "main")
+    create(database("development"), token: "integer")
+    uuid = SecureRandom.uuid
+    name = database("development", other)
+    create(name)
+    connection(name) do |db|
+      db.exec("CREATE TABLE resources (id uuid PRIMARY KEY)")
+      db.exec_params("INSERT INTO resources VALUES ($1)", [ uuid ])
+    end
+    remove_linked
+    git(@main, "worktree", "remove", second)
+    script = <<~'APP'
+      require "rails_worktree/databases"
+      ids = [Resource.first.id]
+      Rails.application.config.rails_worktree.before_database_drop = -> { ids << Resource.first.id }
+      RailsWorktree::Databases.run("prune")
+      puts JSON.generate(ids << Resource.first.id)
+    APP
+    output = run_ok(@main, "runner", script, script: "bin/rails")
+    assert_equal [ 1, 1, uuid, 1 ], JSON.parse(output.lines.last)
+  end
+
+  def test_setup_and_cleanup_refuse_a_different_cluster_even_with_matching_databases
+    run_ok(@linked, "--skip-server")
+    second = PostgreSQL.start_cluster
+    refute_nil second
+    primary = database("development")
+    [ @main, @linked ].each do |path|
+      yaml = File.join(path, "config/database.yml")
+      File.write(yaml, File.read(yaml).sub(@socket, second))
+    end
+    assert_failure(/PostgreSQL server changed/, @linked, "--skip-server")
+    remove_linked
+    assert_failure(/PostgreSQL server changed/, @main, "prune")
+    assert_equal [ @linked ], @registry.run("prune")
+    PG.connect(host: second, user: "rw_test", port: 5432, dbname: "postgres") do |admin|
+      assert_equal File.realpath(File.join(second, "data")), File.realpath(admin.exec("SHOW data_directory").getvalue(0, 0))
+      admin.exec("CREATE DATABASE #{primary}")
+      PG.connect(host: second, user: "rw_test", port: 5432, dbname: primary) do |db|
+        db.exec("CREATE TABLE ar_internal_metadata (key text PRIMARY KEY, value text)")
+        db.exec("INSERT INTO ar_internal_metadata VALUES ('environment', 'development')")
+      end
+      assert_failure(/PostgreSQL server changed/, @main, "prune")
+      assert_includes admin.exec("SELECT datname FROM pg_database").column_values(0), primary
+    end
+    assert_includes names, primary
+    assert_equal [ @linked ], @registry.run("prune")
+    write_app(@main)
+    run_ok(@main, "prune")
+    refute_includes names, primary
+  end
+
+  def test_roles_survive_repeated_setup_and_cleanup_ignores_roles_only_in_the_calling_branch
+    run_ok(@linked, "--skip-server")
+    cable = database("development_cable")
+    assert_includes names, cable
+    settings = File.join(@linked, "config/worktree.yml")
+    File.write(settings, File.read(settings).sub("queue, cable", "queue"))
+    run_ok(@linked, "--skip-server")
+    remove_linked
+    settings = File.join(@main, "config/worktree.yml")
+    File.write(settings, File.read(settings).sub("queue, cable", "queue, other"))
+    unrelated = database("development_other")
+    create(unrelated)
+    run_ok(@main, "prune")
+    refute_includes names, cable
+    assert_includes names, unrelated
+    assert_empty @registry.run("prune")
+  end
+
+  def test_empty_setup_initializes_only_new_databases_and_can_be_archived
+    FileUtils.rm(Dir[File.join(@linked, "db/*_schema.rb")])
+    run_ok(@linked, "--skip-server")
+    %w[development development_queue development_cable test].each do |suffix|
+      env = suffix == "test" ? "test" : "development"
+      connection(database(suffix)) do |db|
+        assert_equal env, db.exec("SELECT value FROM ar_internal_metadata WHERE key='environment'").getvalue(0, 0)
+      end
+    end
+    run_ok(@linked, "archive")
+    assert_empty names & %w[development development_queue development_cable test].map { |suffix| database(suffix) }
+
+    create(database("development"), nil)
+    run_ok(@linked, "--skip-server")
+    assert_failure(/metadata/, @linked, "archive")
+    assert_includes names, database("development")
+  end
+
+  def test_legacy_registration_requires_setup_on_the_original_checkout_before_cleanup
     @registry.run("prune")
+    create(database("development"))
+    assert_failure(/No recorded PostgreSQL server/, @linked, "archive")
+    assert_includes names, database("development")
+    run_ok(@linked, "--skip-server")
+    run_ok(@linked, "archive")
+    refute_includes names, database("development")
+  end
+
+  def test_prunes_only_the_registered_set_and_runs_the_callback_on_its_primary
+    register_linked
     selected = %w[development development_queue development_cable test test_0 test_15].map do |suffix|
       name = database(suffix)
       create(name, suffix.start_with?("test") ? "test" : "development", token: "orphan")
@@ -54,7 +158,7 @@ class PostgreSQLTest < Minitest::Test
     worker = database("test_15")
     create(primary, token: "archive")
     create(worker, nil)
-    @registry.run("prune")
+    register_linked
     env = { "CALLBACK" => "yes" }
     connection(worker) do
       assert_failure(/Active connections/, @linked, "archive", env:)
@@ -87,7 +191,7 @@ class PostgreSQLTest < Minitest::Test
     primary = database("development")
     create(primary, token: "original")
     create(database("test"), "test")
-    @registry.run("prune")
+    register_linked
     remove_linked
     git(@main, "worktree", "add", "--detach", @linked)
     write_app(@linked)
@@ -104,7 +208,7 @@ class PostgreSQLTest < Minitest::Test
     git(@main, "worktree", "add", "--detach", other)
     primary = database("development", RailsWorktree::GitWorktree.new(other))
     create(primary, token: "other")
-    @registry.run("prune")
+    register_linked(RailsWorktree::GitWorktree.new(other))
     git(@main, "worktree", "remove", other)
     output = run_ok(@linked, "--skip-server", env: { "CALLBACK" => "fail" })
     assert_includes output, "callback failed"
@@ -116,7 +220,7 @@ class PostgreSQLTest < Minitest::Test
   end
 
   def test_interrupted_cleanup_recovers_without_primary_and_without_another_callback
-    @registry.run("prune")
+    register_linked
     create(database("development_queue"))
     create(database("test_0"), "test")
     remove_linked
@@ -128,7 +232,7 @@ class PostgreSQLTest < Minitest::Test
   end
 
   def test_no_database_is_different_from_an_unavailable_server_or_an_unsafe_endpoint
-    @registry.run("prune")
+    register_linked
     remove_linked
     yaml = File.join(@main, "config/database.yml")
     original = File.read(yaml)
@@ -153,7 +257,7 @@ class PostgreSQLTest < Minitest::Test
     foreign = database("development", other)
     create(foreign)
     create(database("development"))
-    @registry.run("prune")
+    register_linked
     remove_linked
     run_ok(@main, "prune")
     assert_includes names, foreign
@@ -163,7 +267,7 @@ class PostgreSQLTest < Minitest::Test
   def test_refuses_a_production_alias_even_when_rails_metadata_says_development
     primary = database("development")
     create(primary)
-    @registry.run("prune")
+    register_linked
     remove_linked
     yaml = File.join(@main, "config/database.yml")
     File.write(yaml, File.read(yaml).sub("#{@app}_production", primary))
@@ -176,7 +280,7 @@ class PostgreSQLTest < Minitest::Test
     primary = database("development")
     create(primary, token: "orphan")
     create(database("development", nil), token: "main")
-    @registry.run("prune")
+    register_linked
     remove_linked
     script = <<~'APP'
       require "rails_worktree/databases"

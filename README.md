@@ -148,10 +148,16 @@ scripts:
 setupAgentStartupPolicy: wait-for-setup
 ```
 
-Run `bin/worktree prune` once from the main checkout to register existing linked
-checkouts **and delete any verified, previously registered orphans**. Older databases
-with no registration are left alone. Review them manually. Setup cannot distinguish
-an unregistered previous occupant of a path from an existing checkout on first rollout.
+Run `bin/worktree --skip-server` in each existing linked checkout with the updated gem,
+`prune: true`, and its original PostgreSQL cluster. This keeps its checkout UUID and
+records the cluster and roles during Rails database preparation. Do this **before**
+removing the checkout. A main-checkout `bin/worktree prune` can discover live paths
+and delete verified orphans, but cannot establish which cluster another checkout used.
+
+If a checkout was removed before its cluster was recorded, cleanup retains its
+registration and reports the missing server information. Review its databases manually.
+Unregistered databases are also left alone. Setup cannot distinguish an unregistered
+previous occupant of a path from an existing checkout on first rollout.
 
 ### Lifecycle
 
@@ -159,19 +165,21 @@ Before removing a linked checkout, stop its servers, workers and database client
 run `bin/worktree archive` inside it. This deletes its databases and clears the setup
 marker. It refuses the main checkout and never removes files from the working tree.
 Orca can skip the archive hook during automatic deletion. Run `bin/worktree prune` from
-any checkout for immediate cleanup. Both explicit commands work independently of the
-automatic pruning setting and require development.
+any checkout for immediate cleanup. Both explicit commands require development and
+can clean up previously prepared registrations even after automatic pruning is disabled.
 
 With `prune: true`, linked development setup registers checkouts after linking credentials
 and prunes before `bin/setup` can run `db:prepare`. It skips the extra Rails boot when
 there are no candidates. A completed `--agent-hook` remains a no-op. Direct calls to
 `bin/setup` bypass this feature.
 
-Each clone records canonical checkout paths, database identities and instance UUIDs in
+Each clone records canonical checkout paths, database identities, instance UUIDs,
+PostgreSQL cluster identifiers and prepared development roles in
 `<name>-worktrees.json` in Git's common directory. Updates use a lock and atomic writes.
 The corresponding `<name>-instance` marker lives in each checkout's Git directory.
-Rerunning setup or switching branches preserves data. Only setup inside a replacement
-checkout can reclaim databases registered to the previous instance at the same path.
+Rerunning setup or switching branches preserves data and remembers roles prepared
+on earlier branches. Only setup inside a replacement checkout can reclaim databases
+registered to the previous instance at the same path.
 
 ### Before dropping databases
 
@@ -204,11 +212,16 @@ tasks and `--reset` keep their existing behavior.
   is preserved. Inspect `git worktree list --porcelain` and resolve stale worktree records
   before retrying. Preserve registry files and instance markers.
 - Only exact names from `RailsWorktree.database` are eligible, covering the linked
-  development primary, the listed development roles, test, and numeric test workers
+  development primary, the registered development roles, test, and numeric test workers
   such as `_test_0` and `_test_15`. Main and production databases are excluded.
 - Development and test must share one local PostgreSQL server on a Unix socket or
-  loopback address. Cleanup uses the development role and the `postgres` maintenance
-  database. Check connection URL overrides, ownership and access if validation fails.
+  loopback address. Setup and cleanup need access to the `postgres` maintenance database
+  and permission to read `pg_catalog.pg_control_system()`. Cleanup checks the cluster
+  identifier on every connection, including when the server has no matching databases.
+  If the cluster changed, restore the original connection settings and retry.
+- When Rails creates an empty database without migrations or a schema dump, worktree
+  setup initializes its Rails environment metadata. It never backfills missing metadata
+  on an existing database.
 - Every existing target must have matching Rails environment metadata. Missing or
   unexpected metadata, an active connection, or changed ownership prevents cleanup.
   The gem rechecks the inventory and never terminates sessions. Investigate the reported

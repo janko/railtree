@@ -41,6 +41,7 @@ class RailtieTest < Minitest::Test
     assert_equal "session_id_#{identity}", result.fetch("cookie")
     assert_equal "_dummy_session_#{identity}", result.fetch("session_key")
     assert_equal identity, result.fetch("worktree")
+    assert_equal "app setting", result.fetch("app_worktree")
     expected = { "host" => "review.example.test", "protocol" => "https", "port" => 8443 }
     assert_equal expected, result.fetch("mailer_url_options")
     assert_equal expected, result.fetch("route_url_options")
@@ -154,6 +155,7 @@ class RailtieTest < Minitest::Test
             config.action_mailer.default_url_options = { script_name: "/mail", port: 3000 }
             Rails.application.routes.default_url_options = { script_name: "/app" }
           end
+          config.x.worktree = "app setting"
           config.x.authentication_cookie_name = Railtree.suffixed(:session_id)
         end
         Rails.application.initialize!
@@ -176,7 +178,8 @@ class RailtieTest < Minitest::Test
           "store" => Rails.application.config.session_store.to_s,
           "expiry" => Rails.application.config.session_options&.dig(:expire_after),
           "session_key" => Rails.application.config.session_options&.dig(:key),
-          "worktree" => Rails.application.config.x.worktree&.identity,
+          "worktree" => Railtree.current&.identity,
+          "app_worktree" => Rails.application.config.x.worktree,
           "mailer_url_options" => ActionMailer::Base.default_url_options,
           "route_url_options" => Rails.application.routes.default_url_options,
           "hosts" => Rails.application.config.hosts.map(&:to_s))

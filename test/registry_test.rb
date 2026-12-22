@@ -81,7 +81,7 @@ class RegistryTest < Minitest::Test
 
   def test_missing_instance_on_configured_checkout_does_not_authorize_replacement
     @registry.run("prune")
-    FileUtils.touch(@tree.git_path(Railtree::Setup::MARKER))
+    FileUtils.touch(Railtree::Setup.marker_path(@tree, @config))
     File.unlink(@tree.git_path("codetryout-instance"))
     assert_raises(Railtree::Error) { @linked_registry.run("prepare") { flunk } }
   end

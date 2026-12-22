@@ -54,7 +54,7 @@ class SetupTest < Minitest::Test
     refute status.success?, output
     assert_includes output, "database: false"
     assert_empty calls(@linked)
-    refute File.exist?(Railtree::GitWorktree.new(@linked).git_path("rails_worktree-setup"))
+    refute File.exist?(Railtree::GitWorktree.new(@linked).git_path("railtree-app-setup"))
 
     output, status = run_script(@linked, "worktree", "--skip-server")
     assert status.success?, output
@@ -178,14 +178,14 @@ class SetupTest < Minitest::Test
     assert_equal "portless #{service_name(@linked)} bin/dev", calls(@linked).last
   end
 
-  def test_the_launcher_works_outside_the_checkout_and_forwards_arguments
-    prepare(@linked)
+  def test_server_command_runs_from_the_checkout_and_forwards_configured_arguments
+    prepare(@linked, "server_command" => %w[bin/rails server --pid tmp/server.pid])
 
-    output, status = run_script(@linked, "dev", "--pid", "tmp/server.pid")
+    output, status = run_script(@linked, "worktree", "--server")
 
     assert status.success?, output
-    assert_equal [ "portless #{service_name(@linked)} ./bin/rails server --pid tmp/server.pid" ], calls(@linked)
-    assert_equal File.realpath(@linked), File.read(File.join(@linked, "calls.cwd"))
+    assert_equal [ "portless #{service_name(@linked)} bin/rails server --pid tmp/server.pid" ], calls(@linked)
+    assert_equal @linked, File.read(File.join(@linked, "calls.cwd"))
   end
 
   def test_agent_hook_skips_the_main_checkout
@@ -217,16 +217,26 @@ class SetupTest < Minitest::Test
     refute File.exist?(File.join(@linked, "calls"))
   end
 
-  def test_agent_hook_recognizes_a_checkout_prepared_by_rails_worktree
-    prepare(@linked, "prune" => true)
+  def test_agent_hook_tracks_each_app_in_the_same_worktree
+    nested = File.join(@linked, "admin")
+    prepare(@linked)
+    prepare(nested, "name" => "admin")
+
+    [ @linked, nested ].each do |app|
+      output, status = run_script(app, "worktree", "--agent-hook")
+      assert status.success?, output
+      assert_includes calls(app), "setup --skip-server"
+    end
     tree = Railtree::GitWorktree.new(@linked)
-    FileUtils.touch(tree.git_path("rails_worktree-setup"))
+    assert File.file?(tree.git_path("railtree-app-setup"))
+    assert File.file?(tree.git_path("railtree-admin-setup"))
 
-    output, status = run_script(@linked, "worktree", "--agent-hook")
-
-    assert status.success?, output
-    assert_empty output
-    refute File.exist?(File.join(@linked, "calls"))
+    [ @linked, nested ].each do |app|
+      output, status = run_script(app, "worktree", "--agent-hook")
+      assert status.success?, output
+      assert_empty output
+      assert_equal 1, calls(app).count("setup --skip-server")
+    end
   end
 
   def test_a_manual_setup_satisfies_the_agent_hook
@@ -250,12 +260,7 @@ class SetupTest < Minitest::Test
         require "railtree/setup"
         Railtree::Setup.new(File.expand_path("..", __dir__)).run(ARGV)
       RUBY
-      script(path, "dev", <<~RUBY)
-        $LOAD_PATH.unshift #{LIB.inspect}
-        require "railtree/server"
-        Railtree::Server.run(File.expand_path("..", __dir__), ARGV)
-      RUBY
-      %w[setup rails].each do |command|
+      %w[setup rails dev].each do |command|
         script(path, command, <<~RUBY)
           # Accept --skip-server just like a generated Rails bin/setup.
           puts "setup output"

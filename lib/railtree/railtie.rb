@@ -3,17 +3,15 @@ require "rails/railtie"
 module Railtree
   class Railtie < Rails::Railtie
     config.railtree = ActiveSupport::OrderedOptions.new
-    config.railtree.portless = nil
     config.railtree.urls = true
     config.railtree.mailer = true
     config.railtree.session_store = true
 
     config.before_initialize do |app|
       options = app.config.railtree
-      app.config.x.worktree = Railtree.current
 
       next unless Rails.env.development? && Rails.root.join(Config::FILE).file?
-      next unless options.urls && options.portless != false
+      next unless options.urls
       next unless Railtree.current || Railtree.config.portless? || ENV.key?("PORT")
 
       url_options = Railtree.url_options

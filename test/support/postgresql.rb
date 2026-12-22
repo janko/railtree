@@ -152,7 +152,7 @@ module PostgreSQL
         config.load_defaults Rails::VERSION::STRING.to_f
         config.eager_load = false
         config.logger = Logger.new(nil)
-        config.railtree.portless = false
+        config.railtree.urls = false
         if ENV["CALLBACK"]
           config.railtree.before_database_drop = -> {
             File.open(ENV.fetch("EVENTS"), "a") { |io| io.puts Resource.pluck(:token) }

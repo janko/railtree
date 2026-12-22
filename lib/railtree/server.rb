@@ -3,16 +3,6 @@ require_relative "../railtree"
 
 module Railtree
   module Server
-    # Keep existing bin/dev wrappers working without exec'ing them recursively.
-    def self.run(root, arguments)
-      Dir.chdir(root) do
-        config = Config.load(root)
-        start(config, GitWorktree.new(root), [ "./bin/rails", "server", *arguments ])
-      end
-    rescue Error => error
-      abort error.message
-    end
-
     def self.start(config, worktree, command)
       if config.portless?
         Portless.run(config.service_name(worktree), *command)

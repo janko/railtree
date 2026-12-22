@@ -11,11 +11,8 @@ module Railtree
   #   --agent-hook   for agent session hooks: only act in a linked worktree that has not been set
   #                  up yet, send progress to stderr and a short summary to stdout
   class Setup
-    # Keep the marker shared with checkouts prepared before the Railtree rename.
-    MARKER = "rails_worktree-setup"
-
     def self.marker_path(worktree, config)
-      worktree.git_path(worktree.root == worktree.app_root ? MARKER : "#{config.name}-#{MARKER}")
+      worktree.git_path("railtree-#{config.name}-setup")
     end
 
     attr_reader :root, :config, :worktree, :environment

@@ -63,8 +63,8 @@ Railtree reserves seven bytes for parallel test worker suffixes such as `_999999
 The isolated test name can use up to 56 bytes on PostgreSQL and 57 on MySQL.
 Development names retain the full 63 and 64 bytes respectively.
 
-Existing `Railtree.database("development")` and `Railtree.database("development", "queue")`
-helpers continue to return conventional names. Use the actual Active Record connection
+`Railtree.database("development")` and `Railtree.database("development", "queue")`
+return conventional database names. Use the actual Active Record connection
 configuration to inspect custom database names. PostgreSQL cleanup has stricter requirements below.
 
 ## Sessions and URLs
@@ -132,24 +132,6 @@ With `prune: true`, the custom command must run `bin/rails db:prepare` or `bin/r
 with Railtree's environment intact. Railtree checks the PostgreSQL registration for this run
 before marking the checkout ready. Running only `db:create` and `db:migrate` leaves it unregistered.
 
-## Migrating from `rails_worktree`
-
-Keep your existing `config/worktree.yml`, app name, and checkout paths. There's no need
-to rerun the generator or reset any databases.
-
-1. Replace the GitHub dependency on `rails_worktree` with `gem "railtree"` and run `bundle install`.
-2. In `bin/worktree` and `bin/dev`, change the requires to `railtree/setup` and `railtree/server`
-   respectively. Replace `RailsWorktree` with `Railtree` in both scripts and throughout the app,
-   including database configuration, initializers, and tests.
-3. Change `config.rails_worktree` to `config.railtree`, including any `before_database_drop` callback.
-   Leave `config.x.worktree` and existing agent hooks in place.
-4. To keep Portless, set `portless: true` and `server_command: [bin/rails, server]` in
-   `config/worktree.yml` so the old `bin/dev` wrapper does not launch a second proxy.
-5. Restart any running Rails processes. Run `bin/worktree --skip-server` in a linked checkout
-   to verify the database names and URL.
-
-Railtree reuses existing setup markers, instance IDs, and PostgreSQL registrations.
-
 ## bin/worktree
 
 ```
@@ -163,8 +145,8 @@ bin/worktree archive         remove this linked checkout's databases before remo
 ```
 
 `--agent-hook` sends progress to stderr and a summary (identity, URL) to stdout, which Claude
-Code adds to the session context. A marker in the worktree's Git directory records a successful
-setup, so worktrees already set up by Orca, Codex, or by hand are not set up again.
+Code adds to the session context. Each app records successful setup in the worktree's Git
+directory. The hook skips apps already set up by Orca, Codex, or by hand.
 
 ## Agent notes
 
@@ -190,16 +172,10 @@ names for the development primary, additional development roles, and a single te
 List every additional development role in `databases` before setup. For custom database
 names, replicas, or external databases, leave pruning disabled.
 
-### Upgrading an existing app
+### Enabling cleanup after installation
 
-Update the gem and keep your customized files. There is no need to rerun the generator,
-edit Rails' `bin/setup`, or change a `bin/worktree` that already delegates to
-`Railtree::Setup.new(APP_ROOT).run(ARGV)`.
-
-1. Keep the existing app name in `config/worktree.yml`. List every additional development
-   role under `databases` and add `prune: true`.
-2. Configure the callback below first if the app needs to release external resources.
-3. For Orca, add the archive script alongside the existing setup script in `orca.yaml`.
+Set `prune: true` in `config/worktree.yml` and configure the callback below if the app
+needs to release external resources. For Orca, add the archive script to `orca.yaml`.
 
 ```yaml
 scripts:
@@ -212,9 +188,8 @@ scripts:
 setupAgentStartupPolicy: wait-for-setup
 ```
 
-Run `bin/worktree --skip-server` in each existing linked checkout with the updated gem,
-`prune: true`, and its original PostgreSQL cluster. This keeps its checkout UUID and
-records the cluster and roles during Rails database preparation. Do this **before**
+Run `bin/worktree --skip-server` in each linked checkout against its original PostgreSQL
+cluster. This records the cluster and roles during Rails database preparation. Do this **before**
 removing the checkout. A main-checkout `bin/worktree prune` can discover live paths
 and delete verified orphans, but cannot establish which cluster another checkout used.
 

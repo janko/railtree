@@ -1,0 +1,73 @@
+#!/usr/bin/env ruby
+require "fileutils"
+require "rubygems/package"
+require "tmpdir"
+require_relative "../lib/railtree/version"
+
+def run(*command)
+  system(*command, exception: true)
+end
+
+Dir.chdir(File.expand_path("..", __dir__))
+version = Railtree::VERSION
+abort "Expected a stable X.Y.Z version" unless version.match?(/\A\d+\.\d+\.\d+\z/)
+if ENV.key?("RELEASE_VERSION") && ENV["RELEASE_VERSION"] != version
+  abort "Requested version does not match Railtree::VERSION (#{version})"
+end
+
+notes = File.read("CHANGELOG.md").split(/^## /).find { |section| section.lines.first.chomp == version }
+abort "Missing changelog for #{version}" unless notes && !notes.lines.drop(1).join.strip.empty?
+FileUtils.mkdir_p("pkg")
+File.write("pkg/notes.md", notes.lines.drop(1).join.strip + "\n")
+
+# Make builds of the same commit reproducible.
+ENV["SOURCE_DATE_EPOCH"] = IO.popen(%w[git log -1 --format=%ct], &:read).strip
+file = File.expand_path("pkg/railtree-#{version}.gem")
+run "gem", "build", "railtree.gemspec", "--output", file
+package = Gem::Package.new(file)
+package.verify
+abort "Unexpected package" unless package.spec.full_name == "railtree-#{version}"
+expected = IO.popen(%w[git ls-files -z lib], &:read).split("\0") + %w[CHANGELOG.md LICENSE README.md]
+abort "Unexpected package contents" unless package.contents.sort == expected.sort
+
+Dir.mktmpdir("railtree-package") do |dir|
+  package.extract_files(File.join(dir, "contents"))
+  expected.each do |path|
+    abort "Package differs from #{path}" unless FileUtils.compare_file(path, File.join(dir, "contents", path))
+  end
+
+  # Use the installed Rails dependencies, but load Railtree only from the built gem.
+  ENV.delete("BUNDLE_GEMFILE")
+  ENV.delete("DATABASE_URL")
+  ENV.delete("RAILS_MASTER_KEY")
+  ENV["RAILS_ENV"] = "development"
+  ENV["GEM_HOME"] = File.join(dir, "gems")
+  ENV["GEM_PATH"] = ([ ENV["GEM_HOME"] ] + Gem.path).join(File::PATH_SEPARATOR)
+  Dir.chdir(dir) do
+    run "gem", "install", "--local", "--no-document", file
+    run "rails", "new", "sample", "--minimal", "--skip-bundle", "--skip-git",
+      "--skip-bootsnap", "--skip-asset-pipeline", "--quiet"
+    Dir.chdir("sample") do
+      File.write("Gemfile", <<~GEMFILE)
+        source "https://rubygems.org"
+        gem "rails"
+        gem "sqlite3"
+        gem "railtree", "= #{version}"
+      GEMFILE
+      run "bundle", "install", "--local"
+      run "bundle", "exec", "ruby", "-rrailtree", "-e",
+        'abort "Unexpected install path" unless Gem.loaded_specs.fetch("railtree").base_dir == File.realpath(ENV.fetch("GEM_HOME"))'
+      run "bin/rails", "generate", "railtree:install"
+      run "git", "init", "-q"
+      run "git", "add", "app", "bin", "config", "db", "Gemfile", "Gemfile.lock", "Rakefile", ":!config/master.key"
+      run "git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "Sample app"
+      run "git", "worktree", "add", "-q", "--detach", "../linked"
+    end
+    Dir.chdir("linked") do
+      run "bin/worktree", "--skip-server"
+      %w[development test].each do |env|
+        abort "Missing isolated #{env} database" unless File.file?("storage/#{env}.sqlite3") && !File.exist?("../sample/storage/#{env}.sqlite3")
+      end
+    end
+  end
+end

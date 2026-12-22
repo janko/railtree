@@ -48,7 +48,7 @@ module Railtree
         connect("postgres") do
           registry = Registry.new(Railtree.current, Railtree.config)
           roles = ActiveRecord::Base.configurations.configs_for(env_name: "development").map(&:name)
-          registry.record_setup(@server, Railtree.config.databases & roles)
+          registry.record_setup(@server, Railtree.config.databases & roles, setup_id: ENV["RAILTREE_SETUP_ID"])
         end
       ensure
         ActiveRecord::Base.establish_connection(original)

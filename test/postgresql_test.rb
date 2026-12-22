@@ -7,6 +7,25 @@ class PostgreSQLTest < Minitest::Test
   include RepositoryFixture
   include PostgreSQL
 
+  def test_custom_setup_with_pruning_requires_registration_from_this_run
+    settings = File.join(@linked, "config/worktree.yml")
+    original = File.read(settings)
+    marker = @tree.git_path(Railtree::Setup::MARKER)
+    untracked = original + "setup_command: [bin/rails, db:create, db:migrate]\n"
+    File.write(settings, untracked)
+    assert_failure(/did not register.*db:prepare/, @linked, "--skip-server")
+    refute File.exist?(marker)
+
+    File.write(settings, original + "setup_command: [bin/rails, db:prepare]\n")
+    run_ok(@linked, "--agent-hook")
+    assert File.exist?(marker)
+    assert_includes names, database("development")
+
+    File.write(settings, untracked)
+    assert_failure(/did not register.*db:prepare/, @linked, "--skip-server")
+    refute File.exist?(marker)
+  end
+
   def test_callbacks_load_each_targets_column_types_and_restore_the_callers
     second = "#{@linked}-uuid"
     register_linked

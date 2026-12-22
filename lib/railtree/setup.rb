@@ -1,4 +1,5 @@
 require "fileutils"
+require "securerandom"
 require_relative "server"
 
 module Railtree
@@ -136,7 +137,12 @@ module Railtree
         end
         if config.setup_command
           setup_environment.delete("SKIP_TEST_DATABASE")
+          if config.prune? && linked_development?
+            FileUtils.rm_f(marker_path)
+            setup_id = setup_environment["RAILTREE_SETUP_ID"] = SecureRandom.uuid
+          end
           command(setup_environment, *config.setup_command, out:)
+          Registry.new(worktree, config).verify_setup!(setup_id) if setup_id
         elsif config.database?
           task = reset ? "db:reset" : "db:prepare"
           if File.executable?("bin/setup") && File.read("bin/setup").include?("--skip-server")

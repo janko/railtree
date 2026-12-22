@@ -18,7 +18,7 @@ module Railtree
 
     # Older registrations contain only the checkout identity and UUID. Only
     # setup inside that same instance can bind it to a PostgreSQL cluster.
-    def record_setup(server, roles)
+    def record_setup(server, roles, setup_id: nil)
       locked do |entries|
         entry = entries.fetch(@root)
         _, live = inventory
@@ -30,10 +30,23 @@ module Railtree
         end
 
         updated = entry.merge("server" => server, "databases" => entry.fetch("databases", []) | roles)
+        updated["setup_id"] = setup_id if setup_id
         raise Error, "Invalid PostgreSQL server or roles for #{@root}" unless valid_database_settings?(updated)
         return if entry == updated
         entries[@root] = updated
         save(entries)
+      end
+    end
+
+    # A registration from a previous run cannot confirm what a custom script
+    # prepared this time, even when the checkout is still the same.
+    def verify_setup!(setup_id)
+      locked do |entries|
+        entry = entries[@root]
+        _, live = inventory
+        unless entry && entry["server"] && entry["setup_id"] == setup_id && same_checkout?(entry, live[@root])
+          raise Error, "Custom setup did not register this PostgreSQL checkout. Run bin/rails db:prepare inside setup_command or disable pruning."
+        end
       end
     end
 

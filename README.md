@@ -124,6 +124,10 @@ development and test databases and any seeding. It must exit successfully before
 starts. Implement resets in your script when using a custom setup command. For Docker or
 a process manager, forward `PORT` to the web process and expose the same port locally.
 
+With `prune: true`, the custom command must run `bin/rails db:prepare` or `bin/rails db:reset`
+with Railtree's environment intact. Railtree checks the PostgreSQL registration for this run
+before marking the checkout ready. Running only `db:create` and `db:migrate` leaves it unregistered.
+
 ## Migrating from `rails_worktree`
 
 Keep your existing `config/worktree.yml`, app name, and checkout paths. There's no need

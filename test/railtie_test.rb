@@ -86,10 +86,34 @@ class RailtieTest < Minitest::Test
     assert_equal "/app", result.fetch("route_url_options").fetch("script_name")
   end
 
+  def test_session_store_from_an_application_initializer
+    FileUtils.mkdir_p(File.join(@linked, "config/initializers"))
+    File.write(File.join(@linked, "config/initializers/session_store.rb"), <<~RUBY)
+      Rails.application.config.session_store :cookie_store, key: "_late", expire_after: 900
+    RUBY
+    result = boot(@linked)
+    assert_equal "_late_#{result.fetch("worktree")}", result.fetch("session_key")
+    assert_equal 900, result.fetch("expiry")
+  end
+
   def test_sessionless_apps
     assert_nil boot(@linked, "DISABLE_SESSION" => "1").fetch("session_key")
     result = boot(@linked, "API_ONLY" => "1")
     refute_includes result.fetch("session_key").to_s, result.fetch("worktree")
+  end
+
+  def test_application_inflections_apply_before_autoloading
+    FileUtils.mkdir_p(File.join(@linked, "config/initializers"))
+    FileUtils.mkdir_p(File.join(@linked, "app/models/oauth"))
+    File.write(File.join(@linked, "config/initializers/inflections.rb"), <<~RUBY)
+      ActiveSupport::Inflector.inflections { |inflect| inflect.acronym "OAuth" }
+    RUBY
+    File.write(File.join(@linked, "app/models/oauth/profile.rb"), "class OAuth::Profile; end")
+
+    %w[development test production].each do |environment|
+      result = boot(@linked, "RAILS_ENV" => environment, "CHECK_AUTOLOAD" => "1")
+      assert_equal "OAuth::Profile", result.fetch("profile")
+    end
   end
 
   def test_production_does_not_inspect_git
@@ -145,7 +169,7 @@ class RailtieTest < Minitest::Test
         class Dummy < Rails::Application
           config.root = ARGV.fetch(0)
           config.load_defaults Rails::VERSION::STRING.to_f
-          config.eager_load = false
+          config.eager_load = Rails.env.production?
           config.logger = Logger.new(nil)
           config.railtree.urls = false if ENV["DISABLE_URLS"]
           config.api_only = true if ENV["API_ONLY"]
@@ -174,6 +198,7 @@ class RailtieTest < Minitest::Test
         puts JSON.generate(
           "development" => configurations.configs_for(env_name: "development").to_h { |c| [ c.name, c.database ] },
           "test" => configurations.configs_for(env_name: "test").first.database,
+          "profile" => (OAuth::Profile.name if ENV["CHECK_AUTOLOAD"]),
           "cookie" => Rails.application.config.x.authentication_cookie_name.to_s,
           "store" => Rails.application.config.session_store.to_s,
           "expiry" => Rails.application.config.session_options&.dig(:expire_after),

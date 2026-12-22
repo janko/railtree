@@ -128,6 +128,10 @@ development and test databases and any seeding. It must exit successfully before
 starts. Implement resets in your script when using a custom setup command. For Docker or
 a process manager, forward `PORT` to the web process and expose the same port locally.
 
+If `bin/dev` already starts Portless, set `server_command: [bin/rails, server]`
+and `portless: true`. This lets `bin/worktree` launch Rails through Portless once.
+Keep any Rails options needed by both launchers in the shared command.
+
 With `prune: true`, the custom command must run `bin/rails db:prepare` or `bin/rails db:reset`
 with Railtree's environment intact. Railtree checks the PostgreSQL registration for this run
 before marking the checkout ready. Running only `db:create` and `db:migrate` leaves it unregistered.

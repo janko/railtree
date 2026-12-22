@@ -122,6 +122,7 @@ module Railtree
       end
 
       def prepare(reset:)
+        raise Error, "Cannot run --reset with database: false. Railtree cannot verify the target databases." if reset && !config.database?
         raise Error, "Configure reset in your custom setup command" if reset && config.setup_command
         @app_url = config.url(worktree) if development?
         cleanup("prepare") if config.prune? && linked_development?
@@ -136,16 +137,16 @@ module Railtree
         if config.setup_command
           setup_environment.delete("SKIP_TEST_DATABASE")
           command(setup_environment, *config.setup_command, out:)
-        else
+        elsif config.database?
           task = reset ? "db:reset" : "db:prepare"
           if File.executable?("bin/setup") && File.read("bin/setup").include?("--skip-server")
             command(setup_environment, "bin/setup", "--skip-server", *("--reset" if reset), out:)
           else
             warn "Skipping bin/setup without --skip-server support. Set setup_command to customize setup." if File.exist?("bin/setup")
-            command(setup_environment, "bin/rails", task, out:) if config.database?
+            command(setup_environment, "bin/rails", task, out:)
           end
-          command("bin/rails", "db:seed", out:) if config.database? && config.seed? && !reset
-          command(test_environment, "bin/rails", task, out:) if config.database? && linked_development?
+          command("bin/rails", "db:seed", out:) if config.seed? && !reset
+          command(test_environment, "bin/rails", task, out:) if linked_development?
         end
 
         FileUtils.touch(marker_path) if linked_development?

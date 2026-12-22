@@ -53,7 +53,8 @@ No edits to a standard Rails database configuration are required.
 Specify an adapter and database in each development and test configuration. Connection URLs
 can supply credentials and hosts. A URL that changes the target name or adapter stops boot.
 URL-only configurations need explicit database settings. If you handle isolation yourself,
-set `database: false` and supply your own setup command.
+set `database: false`. This skips implicit `bin/setup` and database tasks and rejects
+`--reset`. Use `setup_command` for any preparation your app still needs.
 
 Railtree reserves seven bytes for parallel test worker suffixes such as `_999999`.
 The isolated test name can use up to 56 bytes on PostgreSQL and 57 on MySQL.

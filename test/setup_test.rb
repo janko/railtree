@@ -48,6 +48,24 @@ class SetupTest < Minitest::Test
     assert_includes output, '["two words"]'
   end
 
+  def test_disabling_database_isolation_never_forwards_reset_or_runs_implicit_database_setup
+    prepare(@linked, "database" => false, "portless" => false)
+    output, status = run_script(@linked, "worktree", "--reset", "--skip-server")
+    refute status.success?, output
+    assert_includes output, "database: false"
+    assert_empty calls(@linked)
+    refute File.exist?(Railtree::GitWorktree.new(@linked).git_path("rails_worktree-setup"))
+
+    output, status = run_script(@linked, "worktree", "--skip-server")
+    assert status.success?, output
+    assert_empty calls(@linked)
+
+    prepare(@linked, "database" => false, "portless" => false, "setup_command" => ["bin/setup", "custom"])
+    output, status = run_script(@linked, "worktree", "--skip-server")
+    assert status.success?, output
+    assert_equal [ "setup custom" ], calls(@linked)
+  end
+
   def test_missing_setup_and_dev_fall_back_to_rails
     prepare(@linked, "portless" => false)
     File.unlink(File.join(@linked, "bin/setup"))

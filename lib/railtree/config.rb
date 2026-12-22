@@ -1,6 +1,6 @@
 require "yaml"
 
-module RailsWorktree
+module Railtree
   # Settings shared by the bin scripts and the Railtie. Plain YAML so setup can read it before
   # Bundler has loaded Rails.
   class Config
@@ -11,7 +11,7 @@ module RailsWorktree
 
     def self.load(root)
       path = File.join(root, FILE)
-      raise Error, "Missing #{FILE}. Run bin/rails generate rails_worktree:install." unless File.file?(path)
+      raise Error, "Missing #{FILE}. Run bin/rails generate railtree:install." unless File.file?(path)
 
       new(root, YAML.safe_load_file(path) || {})
     end

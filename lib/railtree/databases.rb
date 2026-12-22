@@ -1,13 +1,13 @@
 require_relative "setup"
 require_relative "registry"
 
-module RailsWorktree
+module Railtree
   # Setup records ownership in the existing database tasks. Cleanup uses a
   # dedicated development Rails process so it can switch the primary pool.
   class Databases
     def self.run(action)
       raise Error, "Worktree cleanup requires development" unless Rails.env.development?
-      registry = Registry.new(GitWorktree.new(Rails.root), RailsWorktree.config)
+      registry = Registry.new(GitWorktree.new(Rails.root), Railtree.config)
       registry.run(action) do |entry, verify|
         identity = entry.fetch("identity")
         unless entry["server"]
@@ -20,7 +20,7 @@ module RailsWorktree
       abort error.message
     end
 
-    def initialize(identity, config = RailsWorktree.config, roles: config.databases, server: nil)
+    def initialize(identity, config = Railtree.config, roles: config.databases, server: nil)
       raise Error, "Invalid worktree identity" unless /\A[a-z0-9_]{1,12}_[0-9a-f]{8}\z/.match?(identity)
 
       @server = server
@@ -46,9 +46,9 @@ module RailsWorktree
       verify_configuration!
       begin
         connect("postgres") do
-          registry = Registry.new(RailsWorktree.current, RailsWorktree.config)
+          registry = Registry.new(Railtree.current, Railtree.config)
           roles = ActiveRecord::Base.configurations.configs_for(env_name: "development").map(&:name)
-          registry.record_setup(@server, RailsWorktree.config.databases & roles)
+          registry.record_setup(@server, Railtree.config.databases & roles)
         end
       ensure
         ActiveRecord::Base.establish_connection(original)
@@ -87,7 +87,7 @@ module RailsWorktree
           return
         end
         remaining.each { |name, oid| verify_environment!(name, oid) }
-        callback = Rails.application.config.rails_worktree.before_database_drop
+        callback = Rails.application.config.railtree.before_database_drop
         if callback && remaining.key?(@primary)
           yield
           verify_environment!(@primary, remaining.fetch(@primary)) { invoke_callback(callback) }
@@ -149,7 +149,7 @@ module RailsWorktree
 
         endpoints = local.map do |db|
           settings = db.configuration_hash
-          unless db.database == RailsWorktree.database(db.env_name, db.name)
+          unless db.database == Railtree.database(db.env_name, db.name)
             raise Error, "Unexpected #{db.env_name} database for #{db.name}"
           end
           host = (settings[:host] || ENV["PGHOST"]).to_s

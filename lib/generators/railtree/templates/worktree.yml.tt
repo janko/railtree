@@ -1,4 +1,4 @@
-# Worktree isolation settings used by bin/worktree, bin/dev, and the rails_worktree Railtie.
+# Worktree isolation settings used by bin/worktree, bin/dev, and Railtree.
 name: <%= app_name %>
 # Non-primary development databases, listed in bin/worktree output.
 databases: []

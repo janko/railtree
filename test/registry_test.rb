@@ -1,18 +1,18 @@
 require "test_helper"
-require "rails_worktree/setup"
-require "rails_worktree/registry"
+require "railtree/setup"
+require "railtree/registry"
 
 class RegistryTest < Minitest::Test
   include RepositoryFixture
 
   def setup
     super
-    @tree = RailsWorktree::GitWorktree.new(@linked)
-    @main_tree = RailsWorktree::GitWorktree.new(@main)
-    @config = RailsWorktree::Config.new(@main, "name" => "codetryout")
+    @tree = Railtree::GitWorktree.new(@linked)
+    @main_tree = Railtree::GitWorktree.new(@main)
+    @config = Railtree::Config.new(@main, "name" => "codetryout")
     @file = File.join(@tree.common_dir, "codetryout-worktrees.json")
-    @registry = RailsWorktree::Registry.new(@main_tree, @config)
-    @linked_registry = RailsWorktree::Registry.new(@tree, @config)
+    @registry = Railtree::Registry.new(@main_tree, @config)
+    @linked_registry = Railtree::Registry.new(@tree, @config)
   end
 
   def test_registers_existing_checkouts_without_changing_previous_registrations
@@ -26,7 +26,7 @@ class RegistryTest < Minitest::Test
     assert File.exist?("#{@file}.lock")
     assert_equal entry, entries.fetch(@linked)
     assert_equal [ @linked, other ], entries.keys.sort
-    assert_equal File.read(RailsWorktree::GitWorktree.new(other).git_path("codetryout-instance")), entries[other]["instance"]
+    assert_equal File.read(Railtree::GitWorktree.new(other).git_path("codetryout-instance")), entries[other]["instance"]
     before = entries
     git(@linked, "switch", "-c", "feature")
     @linked_registry.run("prepare") { flunk }
@@ -69,8 +69,8 @@ class RegistryTest < Minitest::Test
     git(@main, "worktree", "remove", @linked)
     git(@main, "worktree", "add", "--detach", @linked)
     @registry.run("prune") { flunk }
-    replacement = RailsWorktree::Registry.new(RailsWorktree::GitWorktree.new(@linked), @config)
-    assert_raises(RailsWorktree::Error) { replacement.run("archive") { flunk } }
+    replacement = Railtree::Registry.new(Railtree::GitWorktree.new(@linked), @config)
+    assert_raises(Railtree::Error) { replacement.run("archive") { flunk } }
     assert_raises(RuntimeError) { replacement.run("prepare") { raise "busy" } }
     assert_equal before, entries
     removed = []
@@ -81,9 +81,9 @@ class RegistryTest < Minitest::Test
 
   def test_missing_instance_on_configured_checkout_does_not_authorize_replacement
     @registry.run("prune")
-    FileUtils.touch(@tree.git_path(RailsWorktree::Setup::MARKER))
+    FileUtils.touch(@tree.git_path(Railtree::Setup::MARKER))
     File.unlink(@tree.git_path("codetryout-instance"))
-    assert_raises(RailsWorktree::Error) { @linked_registry.run("prepare") { flunk } }
+    assert_raises(Railtree::Error) { @linked_registry.run("prepare") { flunk } }
   end
 
   def test_rejects_corrupt_registry_and_an_identity_with_only_the_correct_hash
@@ -93,7 +93,7 @@ class RegistryTest < Minitest::Test
     git(@main, "worktree", "remove", @linked)
     [ JSON.generate(copy), "{", "[]" ].each do |bad|
       File.write(@file, bad)
-      assert_raises(RailsWorktree::Error) { @registry.run("prune") { flunk } }
+      assert_raises(Railtree::Error) { @registry.run("prune") { flunk } }
       assert_equal bad, File.read(@file)
     end
   end
@@ -102,9 +102,9 @@ class RegistryTest < Minitest::Test
     @registry.run("prune")
     before = entries
     def @main_tree.inventory = super.take(1)
-    assert_raises(RailsWorktree::Error) { @registry.run("prune") { flunk } }
+    assert_raises(Railtree::Error) { @registry.run("prune") { flunk } }
     File.unlink(File.join(@main, ".git/HEAD"))
-    assert_raises(RailsWorktree::Error) { @registry.run("prune") { flunk } }
+    assert_raises(Railtree::Error) { @registry.run("prune") { flunk } }
     assert_equal before, entries
   end
 
@@ -112,7 +112,7 @@ class RegistryTest < Minitest::Test
     @registry.run("prune")
     git(@main, "worktree", "remove", @linked)
     capture_io do
-      assert_raises(RailsWorktree::Error) do
+      assert_raises(Railtree::Error) do
         @registry.run("prune") do |_, verify|
           git(@main, "worktree", "add", "--detach", @linked)
           verify.call
@@ -124,7 +124,7 @@ class RegistryTest < Minitest::Test
     @linked_registry.run("prepare") { }
     git(@main, "worktree", "move", @linked, "#{@linked}-moved")
     capture_io do
-      assert_raises(RailsWorktree::Error) { @registry.run("prune") { flunk } }
+      assert_raises(Railtree::Error) { @registry.run("prune") { flunk } }
     end
     assert entries.key?(@linked)
   end
@@ -138,7 +138,7 @@ class RegistryTest < Minitest::Test
     assert_includes warning, "busy"
     assert entries.key?(other)
     capture_io do
-      assert_raises(RailsWorktree::Error) { @registry.run("prune") { raise "busy" } }
+      assert_raises(Railtree::Error) { @registry.run("prune") { raise "busy" } }
     end
     removed = Queue.new
     threads = [ [ @registry, "prune" ], [ @linked_registry, "prepare" ] ].map do |registry, action|

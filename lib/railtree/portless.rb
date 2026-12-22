@@ -1,6 +1,6 @@
-module RailsWorktree
+module Railtree
   class Portless
-    class Error < RailsWorktree::Error; end
+    class Error < Railtree::Error; end
 
     INSTALLATION = "Portless is required for local development. Install Node.js 24+ and run npm install -g portless@0.15.11."
 

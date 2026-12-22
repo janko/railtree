@@ -1,6 +1,6 @@
 require "test_helper"
 require "rails"
-require "generators/rails_worktree/install_generator"
+require "generators/railtree/install_generator"
 
 class InstallGeneratorTest < Minitest::Test
   def setup
@@ -20,6 +20,10 @@ class InstallGeneratorTest < Minitest::Test
     assert_equal "my_app", YAML.safe_load_file(file("config/worktree.yml")).fetch("name")
     assert File.executable?(file("bin/worktree"))
     assert File.executable?(file("bin/dev"))
+    assert_includes File.read(file("bin/worktree")), 'require "railtree/setup"'
+    assert_includes File.read(file("bin/worktree")), "Railtree::Setup.new"
+    assert_includes File.read(file("bin/dev")), 'require "railtree/server"'
+    assert_includes File.read(file("bin/dev")), "Railtree::Server.run"
     assert_includes File.read(file("orca.yaml")), "bin/worktree --skip-server"
     refute_includes File.read(file("orca.yaml")), "archive"
     refute YAML.safe_load_file(file("config/worktree.yml")).key?("prune")
@@ -79,7 +83,7 @@ class InstallGeneratorTest < Minitest::Test
 
   private
     def generate(*arguments)
-      capture_io { RailsWorktree::Generators::InstallGenerator.start(arguments, destination_root: @root) }
+      capture_io { Railtree::Generators::InstallGenerator.start(arguments, destination_root: @root) }
     end
 
     def file(path)

@@ -18,7 +18,7 @@ class RailtieTest < Minitest::Test
   end
 
   def test_linked_development_isolates_databases_cookies_and_urls
-    identity = RailsWorktree::GitWorktree.new(@linked).identity
+    identity = Railtree::GitWorktree.new(@linked).identity
     result = boot(@linked, "PORTLESS_URL" => "https://review.example.test:8443")
 
     assert_equal({ "primary" => "app_#{identity}_development", "queue" => "app_#{identity}_development_queue" },
@@ -34,7 +34,7 @@ class RailtieTest < Minitest::Test
   end
 
   def test_test_environment_isolates_databases_without_renaming_cookies
-    identity = RailsWorktree::GitWorktree.new(@linked).identity
+    identity = Railtree::GitWorktree.new(@linked).identity
     result = boot(@linked, "RAILS_ENV" => "test")
 
     assert_equal "app_#{identity}_test", result.fetch("test")
@@ -42,7 +42,7 @@ class RailtieTest < Minitest::Test
   end
 
   def test_conflicting_database_urls_fail_without_printing_credentials
-    identity = RailsWorktree::GitWorktree.new(@linked).identity
+    identity = Railtree::GitWorktree.new(@linked).identity
     [ { "DATABASE_URL" => "sqlite3:shared?password=private-marker" },
       { "QUEUE_DATABASE_URL" => "sqlite3:shared?database_tasks=false" } ].each do |variables|
       output, status = boot_process(@linked, variables)
@@ -83,13 +83,13 @@ class RailtieTest < Minitest::Test
         development:
           primary:
             adapter: sqlite3
-            database: <%= RailsWorktree.database("development") %>
+            database: <%= Railtree.database("development") %>
           queue:
             adapter: sqlite3
-            database: <%= RailsWorktree.database("development", "queue") %>
+            database: <%= Railtree.database("development", "queue") %>
         test:
           adapter: sqlite3
-          database: <%= RailsWorktree.database("test") %>
+          database: <%= Railtree.database("test") %>
         production:
           adapter: sqlite3
           database: app_production
@@ -110,22 +110,22 @@ class RailtieTest < Minitest::Test
         require "active_record/railtie"
         require "action_controller/railtie"
         require "action_mailer/railtie"
-        require "rails_worktree"
+        require "railtree"
 
         class Dummy < Rails::Application
           config.root = ARGV.fetch(0)
           config.load_defaults Rails::VERSION::STRING.to_f
           config.eager_load = false
           config.logger = Logger.new(nil)
-          config.x.authentication_cookie_name = RailsWorktree.suffixed(:session_id)
+          config.x.authentication_cookie_name = Railtree.suffixed(:session_id)
         end
         Rails.application.initialize!
         ActiveRecord::Base
         if ENV["TEST_CLEANUP"]
-          require "rails_worktree/databases"
+          require "railtree/databases"
           begin
-            RailsWorktree::Databases.new(RailsWorktree.identity).drop! { raise "unexpected drop" }
-          rescue RailsWorktree::Error => error
+            Railtree::Databases.new(Railtree.identity).drop! { raise "unexpected drop" }
+          rescue Railtree::Error => error
             puts error.message
           end
           raise "Loaded pg for SQLite" if defined?(PG)

@@ -1,7 +1,7 @@
 require "fileutils"
-require_relative "../rails_worktree"
+require_relative "../railtree"
 
-module RailsWorktree
+module Railtree
   # Prepares a checkout for development (bin/worktree). Orca, Codex, and Claude Code run it when
   # they create a worktree; it is also safe to rerun by hand.
   #
@@ -10,6 +10,7 @@ module RailsWorktree
   #   --agent-hook   for agent session hooks: only act in a linked worktree that has not been set
   #                  up yet, send progress to stderr and a short summary to stdout
   class Setup
+    # Keep the marker shared with checkouts prepared before the Railtree rename.
     MARKER = "rails_worktree-setup"
 
     attr_reader :root, :config, :worktree, :environment
@@ -92,7 +93,7 @@ module RailsWorktree
         targets = registry.run(action)
         return if targets.empty?
 
-        runner = 'require "rails_worktree/databases"; RailsWorktree::Databases.run(ARGV.fetch(0))'
+        runner = 'require "railtree/databases"; Railtree::Databases.run(ARGV.fetch(0))'
         success = system({ "RAILS_ENV" => "development" }, "bin/rails", "runner", runner, action, out: :err)
         if action == "prepare"
           # A failed boot can be tolerated only if this instance owns its registration.
@@ -114,7 +115,7 @@ module RailsWorktree
         setup_environment = linked_development? ? { "SKIP_TEST_DATABASE" => "1" } : {}
         test_environment = { "RAILS_ENV" => "test" }
         if config.prune? && linked_development?
-          setup_environment["RAILS_WORKTREE_SETUP"] = test_environment["RAILS_WORKTREE_SETUP"] = worktree.identity
+          setup_environment["RAILTREE_SETUP"] = test_environment["RAILTREE_SETUP"] = worktree.identity
         end
         command(setup_environment, "bin/setup", "--skip-server", *("--reset" if reset), out:)
         command("bin/rails", "db:seed", out:) if config.seed? && !reset

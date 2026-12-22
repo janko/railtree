@@ -1,6 +1,6 @@
-require_relative "../rails_worktree"
+require_relative "../railtree"
 
-module RailsWorktree
+module Railtree
   # Starts Rails behind Portless under this checkout's service name (bin/dev).
   module Server
     def self.run(root, arguments)

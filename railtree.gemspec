@@ -1,11 +1,11 @@
-require_relative "lib/rails_worktree/version"
+require_relative "lib/railtree/version"
 
 Gem::Specification.new do |spec|
-  spec.name = "rails_worktree"
-  spec.version = RailsWorktree::VERSION
+  spec.name = "railtree"
+  spec.version = Railtree::VERSION
   spec.authors = [ "Justin Ko" ]
-  spec.summary = "Isolated Rails development in Git worktrees created by Orca, Claude Code, and Codex"
-  spec.description = "Per-worktree databases, cookies, and Portless URLs, plus a setup script wired into Orca, Claude Code, and Codex."
+  spec.summary = "Run the same Rails app in parallel Git worktrees"
+  spec.description = "Railtree gives each Git worktree its own databases, session cookies, and local URL. It automates setup for Orca, Claude Code, and Codex."
   spec.homepage = "https://github.com/justinko/rails_worktree"
   spec.license = "MIT"
   spec.required_ruby_version = ">= 3.3"

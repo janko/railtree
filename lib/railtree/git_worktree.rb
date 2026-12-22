@@ -1,6 +1,6 @@
 require "digest"
 
-module RailsWorktree
+module Railtree
   class GitWorktree
     attr_reader :root
 

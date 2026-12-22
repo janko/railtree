@@ -1,7 +1,7 @@
 require "json"
 require "rails/generators"
 
-module RailsWorktree
+module Railtree
   module Generators
     # Adds worktree setup for Orca, Claude Code, and Codex to a Rails app.
     class InstallGenerator < Rails::Generators::Base
@@ -57,11 +57,11 @@ module RailsWorktree
 
           Next steps:
             config/database.yml (development and test):
-              database: <%= RailsWorktree.database("development") %>
-              database: <%= RailsWorktree.database("development", "queue") %>
-              database: <%= RailsWorktree.database("test") %>
+              database: <%= Railtree.database("development") %>
+              database: <%= Railtree.database("development", "queue") %>
+              database: <%= Railtree.database("test") %>
             Cookie names that must differ per worktree:
-              config.x.authentication_cookie_name = RailsWorktree.suffixed(:session_id)
+              config.x.authentication_cookie_name = Railtree.suffixed(:session_id)
             Remove config.action_mailer.default_url_options from config/environments/development.rb;
             development URLs come from Portless (Node.js 24+, npm install -g portless@0.15.11).
         TEXT

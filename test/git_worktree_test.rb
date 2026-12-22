@@ -2,7 +2,7 @@ require "test_helper"
 
 class GitWorktreeTest < Minitest::Test
   include RepositoryFixture
-  GitWorktree = RailsWorktree::GitWorktree
+  GitWorktree = Railtree::GitWorktree
 
   def test_main_checkout_and_git_free_copy_use_normal_defaults
     refute GitWorktree.new(@main).linked?
@@ -96,7 +96,7 @@ class GitWorktreeTest < Minitest::Test
   end
 
   def test_service_names_replace_underscores_for_hostnames
-    config = RailsWorktree::Config.new(@main, "name" => "code_tryout")
+    config = Railtree::Config.new(@main, "name" => "code_tryout")
     assert_equal "code-tryout", config.service_name(GitWorktree.new(@main))
     assert_equal "code_tryout_development", config.database("development")
   end

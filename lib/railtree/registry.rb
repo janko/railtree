@@ -2,7 +2,7 @@ require "active_support/core_ext/file/atomic"
 require "json"
 require "securerandom"
 
-module RailsWorktree
+module Railtree
   # Shared by all branches of one clone. Keep the lock separate from the file
   # being atomically replaced, including while a callback or DROP is in flight.
   class Registry

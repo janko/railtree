@@ -51,7 +51,7 @@ class SetupTest < Minitest::Test
     output, status = run_script(@linked, "worktree", "--skip-server")
 
     assert status.success?, output
-    identity = RailsWorktree::GitWorktree.new(@linked).identity
+    identity = Railtree::GitWorktree.new(@linked).identity
     assert_includes output, "Development database: app_#{identity}_development"
     assert_includes output, "Development queue database: app_#{identity}_development_queue"
     assert_includes output, "Development cable database: app_#{identity}_development_cable"
@@ -158,6 +158,18 @@ class SetupTest < Minitest::Test
     refute File.exist?(File.join(@linked, "calls"))
   end
 
+  def test_agent_hook_recognizes_a_checkout_prepared_by_rails_worktree
+    prepare(@linked, "prune" => true)
+    tree = Railtree::GitWorktree.new(@linked)
+    FileUtils.touch(tree.git_path("rails_worktree-setup"))
+
+    output, status = run_script(@linked, "worktree", "--agent-hook")
+
+    assert status.success?, output
+    assert_empty output
+    refute File.exist?(File.join(@linked, "calls"))
+  end
+
   def test_a_manual_setup_satisfies_the_agent_hook
     prepare(@linked)
     output, status = run_script(@linked, "worktree", "--skip-server")
@@ -176,13 +188,13 @@ class SetupTest < Minitest::Test
       File.write(File.join(path, "config/worktree.yml"), { "name" => "app" }.merge(settings).to_yaml)
       script(path, "worktree", <<~RUBY)
         $LOAD_PATH.unshift #{LIB.inspect}
-        require "rails_worktree/setup"
-        RailsWorktree::Setup.new(File.expand_path("..", __dir__)).run(ARGV)
+        require "railtree/setup"
+        Railtree::Setup.new(File.expand_path("..", __dir__)).run(ARGV)
       RUBY
       script(path, "dev", <<~RUBY)
         $LOAD_PATH.unshift #{LIB.inspect}
-        require "rails_worktree/server"
-        RailsWorktree::Server.run(File.expand_path("..", __dir__), ARGV)
+        require "railtree/server"
+        Railtree::Server.run(File.expand_path("..", __dir__), ARGV)
       RUBY
       %w[setup rails].each do |command|
         script(path, command, <<~RUBY)
@@ -230,6 +242,6 @@ class SetupTest < Minitest::Test
     end
 
     def service_name(path)
-      RailsWorktree::GitWorktree.new(path).service_name("app")
+      Railtree::GitWorktree.new(path).service_name("app")
     end
 end

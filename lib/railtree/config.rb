@@ -7,6 +7,7 @@ module Railtree
     FILE = "config/worktree.yml"
     MASTER_KEY = "config/master.key"
 
+    attr_reader :clone_databases
     attr_reader :root, :name, :databases, :link_files, :notes, :external_databases, :setup_command, :server_command
 
     def self.load(root)
@@ -37,6 +38,18 @@ module Railtree
       @seed = settings.fetch("seed", false)
       @prune = settings["prune"] == true
       raise Error, "Pruning requires Railtree database isolation" if @prune && !@database
+      @clone_databases = settings.fetch("clone_databases", [])
+      unless @clone_databases.is_a?(Array) && @clone_databases.all? { |role| role.is_a?(String) && role.match?(/\A[a-z0-9_]+\z/) }
+        raise Error, "Use a list of development roles for clone_databases, e.g. [primary]."
+      end
+      if clone_databases.any?
+        raise Error, "Cloning requires Railtree database isolation" unless database?
+        raise Error, "Cannot combine clone_databases with setup_command" if setup_command
+        raise Error, "Cannot clone external databases" if (clone_databases & external_databases).any?
+        if prune? && (clone_databases - ["primary"] - databases).any?
+          raise Error, "List additional cloned roles in databases when pruning is enabled"
+        end
+      end
       @notes = Array(settings.fetch("notes", []))
     end
 

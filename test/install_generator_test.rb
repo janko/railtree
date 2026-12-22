@@ -1,5 +1,6 @@
 require "test_helper"
 require "rails"
+require "active_record/railtie"
 require "generators/railtree/install_generator"
 
 class InstallGeneratorTest < Minitest::Test
@@ -25,11 +26,52 @@ class InstallGeneratorTest < Minitest::Test
     assert_equal "/log/*\n", File.read(file(".gitignore"))
     refute_includes File.read(file(".claude/settings.json")), "hooks"
     refute YAML.safe_load_file(file("config/worktree.yml")).key?("portless")
+    refute YAML.safe_load_file(file("config/worktree.yml")).key?("clone_databases")
     File.write(file("bin/worktree"), "custom setup")
     File.write(file("config/worktree.yml"), "name: saved")
     generate("--force")
     assert_equal "custom setup", File.read(file("bin/worktree"))
     assert_equal "name: saved", File.read(file("config/worktree.yml"))
+  end
+
+  def test_clone_opts_into_primary_without_pruning
+    generate("--clone")
+    settings = YAML.safe_load_file(file("config/worktree.yml"))
+    assert_equal ["primary"], settings.fetch("clone_databases")
+    refute settings.key?("prune")
+    refute settings.key?("database")
+  end
+
+  def test_clone_hint_uses_the_managed_local_primary_without_connecting
+    original = ActiveRecord::Base.configurations
+    primary = { "adapter" => "postgresql", "database" => "my_app_development", "host" => "/missing/socket" }
+    ActiveRecord::Base.configurations = { "development" => primary }
+    assert_includes generate.first, "PostgreSQL detected"
+    [ { "host" => "remote.invalid" }, { "database" => "custom" }, { "replica" => true },
+      { "database_tasks" => false } ].each do |override|
+      ActiveRecord::Base.configurations = { "development" => primary.merge(override) }
+      refute_includes generate.first, "PostgreSQL detected"
+    end
+    ActiveRecord::Base.configurations = { "development" => primary, "production" => primary }
+    refute_includes generate.first, "PostgreSQL detected"
+  ensure
+    ActiveRecord::Base.configurations = original
+  end
+
+  def test_clone_hint_respects_existing_worktree_settings
+    original = ActiveRecord::Base.configurations
+    ActiveRecord::Base.configurations = {
+      "development" => { "adapter" => "postgresql", "database" => "my_app_development", "host" => "localhost" }
+    }
+    FileUtils.mkdir_p(file("config"))
+    [ "database: false", "setup_command: [bin/custom]", "clone_databases: [analytics]" ].each do |setting|
+      saved = "name: my_app\n#{setting}\n"
+      File.write(file("config/worktree.yml"), saved)
+      refute_includes generate.first, "PostgreSQL detected"
+      assert_equal saved, File.read(file("config/worktree.yml"))
+    end
+  ensure
+    ActiveRecord::Base.configurations = original
   end
 
   def test_writes_setup_for_orca_claude_and_codex

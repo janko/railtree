@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.2.0
+
+- Opt into copying the main checkout's local PostgreSQL development data with
+  `--clone` at installation or `clone_databases: [primary]` in `config/worktree.yml`.
+  Select additional writers by name. Setup preserves existing worktree databases.
+- Request copy-on-write where supported, use ordinary template copies on older
+  servers or unsupported filesystems, and stream a dump and restore when the
+  source has active connections. Copies retain the source locale and encoding.
+- Refuse to publish a copy if Rails would reload the schema over copied rows.
+- Protect cloned primary databases from cleanup callbacks that could release
+  resources shared with the main checkout. Upgrade all cleanup clients to
+  0.2.0 or newer before cloning the primary. Older clients reject the new
+  checkout markers and registrations.
+
 ## 0.1.1
 
 - Keep Rails application initializers ahead of autoloading. In 0.1.0, configuring

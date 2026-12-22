@@ -7,6 +7,11 @@ module Railtree
   # being atomically replaced, including while a callback or DROP is in flight.
   class Registry
     UUID = /\A[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\z/
+    CLONE_PREFIX = "clone-v2:"
+
+    def self.primary_clone?(entry)
+      entry.fetch("instance").start_with?(CLONE_PREFIX)
+    end
 
     def initialize(tree, config)
       @tree = tree
@@ -15,6 +20,28 @@ module Railtree
       @common = tree.common_dir
       @file = File.join(@common, "#{config.name}-worktrees.json")
       @marker = "#{config.name}-instance"
+    end
+
+    # 0.1.x ignores additional JSON fields, but requires bare UUIDs both in
+    # the registry and on discovery. Protect even an unregistered checkout
+    # from later registration by an old branch without opting it into pruning.
+    def protect_primary_clone(server)
+      locked do |entries|
+        _, live = inventory(register: true)
+        checkout = live.fetch(@root)
+        entry = entries[@root]
+        if entry && (!same_checkout?(entry, checkout) || (entry["server"] && entry["server"] != server))
+          raise Error, "Checkout or PostgreSQL server changed before publishing clone"
+        end
+        instance = CLONE_PREFIX + checkout.fetch("instance").delete_prefix(CLONE_PREFIX)
+        if entry && entry["instance"] != instance
+          entry["instance"] = instance
+          save(entries)
+        end
+        if checkout["instance"] != instance
+          File.atomic_write(@tree.git_path(@marker)) { |file| file.write(instance) }
+        end
+      end
     end
 
     # Discovery records the checkout identity and UUID. Only setup inside
@@ -102,7 +129,14 @@ module Railtree
       end
 
       def same_checkout?(entry, checkout)
-        entry.slice("identity", "instance") == checkout
+        # A retry after interruption between the registry and marker writes
+        # still refers to the original instance, never a replacement checkout.
+        checkout && entry["identity"] == checkout["identity"] &&
+          (entry["instance"] == checkout["instance"] || entry["instance"] == CLONE_PREFIX + checkout["instance"])
+      end
+
+      def valid_instance?(value)
+        value.is_a?(String) && UUID.match?(value.delete_prefix(CLONE_PREFIX))
       end
 
       def candidates(action, entries, paths, live)
@@ -133,7 +167,7 @@ module Railtree
         entries = JSON.parse(File.read(@file))
         unless entries.is_a?(Hash) && entries.all? { |path, entry|
           File.absolute_path(path) == path && entry.is_a?(Hash) &&
-            UUID.match?(entry["instance"].to_s) && entry["identity"] == GitWorktree.identity_for(path) &&
+            valid_instance?(entry["instance"]) && entry["identity"] == GitWorktree.identity_for(path) &&
             valid_database_settings?(entry)
         }
           raise Error, "Invalid worktree registration in #{@file}"
@@ -183,7 +217,7 @@ module Railtree
           if register && missing?(marker)
             File.atomic_write(marker) { |file| file.write(SecureRandom.uuid) }
           end
-          unless File.file?(marker) && !File.symlink?(marker) && UUID.match?(instance = File.read(marker))
+          unless File.file?(marker) && !File.symlink?(marker) && valid_instance?(instance = File.read(marker))
             raise Error, "Cannot verify checkout instance for #{path}"
           end
           live[path] = { "instance" => instance, "identity" => tree.identity }
@@ -194,8 +228,9 @@ module Railtree
       def verify!(path, entry, checkout, action)
         paths, live = inventory
         raise Error, "Registration changed for #{path}" unless read[path] == entry
+        instance = entry.fetch("instance").delete_prefix(CLONE_PREFIX)
         if paths.any? { |other| other != path && GitWorktree.identity_for(other) == entry["identity"] } ||
-            live.any? { |other, record| other != path && record["instance"] == entry["instance"] }
+            live.any? { |other, record| other != path && record["instance"].delete_prefix(CLONE_PREFIX) == instance }
           raise Error, "Another worktree may own the databases for #{path}"
         end
 

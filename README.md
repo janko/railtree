@@ -67,6 +67,68 @@ Development names retain the full 63 and 64 bytes respectively.
 return conventional database names. Use the actual Active Record connection
 configuration to inspect custom database names. PostgreSQL cleanup has stricter requirements below.
 
+## Clone development data from PostgreSQL
+
+The installer suggests cloning when it detects a compatible local PostgreSQL
+configuration. It checks the app's settings without connecting to the database.
+To start new worktrees with the data in your main checkout, run
+`bin/rails generate railtree:install --clone` on first install. For an existing
+installation, add this setting to `config/worktree.yml`.
+
+```yaml
+clone_databases: [primary]
+```
+
+Choose only the development writers you need, for example `[primary, analytics]`.
+Cloning is off by default. Leave queue and cache databases off the list to avoid
+replaying jobs or copying stale entries. Copied rows can still point to shared
+external resources. Railtree leaves uploaded files and Redis data alone.
+
+In a linked checkout, `bin/worktree` and agent setup hooks copy each missing
+destination before normal setup runs the branch's migrations. For example,
+`myapp_development` becomes `myapp_feature_a1b2c3d4_development`. If the source
+doesn't exist, Rails prepares that role normally. Rerunning setup keeps existing
+databases. Test databases are prepared separately. `--reset` does a clean
+rebuild without cloning. An explicit `seed: true` still runs seeds after setup.
+
+| Source | How Railtree copies it |
+| --- | --- |
+| Idle, with PostgreSQL 18+ clone support and `lc_messages` set to `C` or `POSIX` | Requests [copy-on-write](https://www.postgresql.org/docs/18/runtime-config-resource.html#GUC-FILE-COPY-METHOD) using `file_copy_method = clone` and `STRATEGY = FILE_COPY`. Actual disk sharing depends on the filesystem. |
+| Idle, without clone support or with other message locales | Uses an ordinary template copy. This avoids guessing whether a translated error means the filesystem lacks cloning support. Railtree also retries with an ordinary copy when it recognizes that error. |
+| In use, including by the main app | Streams `pg_dump` into `pg_restore` without disconnecting clients. Install compatible PostgreSQL client tools on your PATH or close those sessions and retry. |
+
+Allow space for a full copy. Setup reports the method used for each database.
+Both copy paths preserve the source encoding and locale. The dump tools inherit
+libpq environment settings from the verified connection, including the SSL
+certificate, key, and root certificate paths.
+If copying fails, fix the reported problem and rerun `bin/worktree --skip-server`.
+Railtree publishes each copy only after verifying it. A forced process kill can
+leave a temporary database named `railtree_clone_<random>` for manual review.
+If the copy lacks Rails' migration table and the branch has a schema dump,
+Railtree stops before Rails can reload that schema over copied rows. Check the
+source's migration history before retrying.
+
+Cloning requires conventional Railtree names, one local PostgreSQL server, and
+Rails development metadata in the source. For `myapp_development`, use
+`name: myapp` in `config/worktree.yml`, even if the worktree directory has
+a different name. The connecting user must own the
+source, be able to create databases, connect to `postgres`, and read
+`pg_catalog.pg_control_system()`. Replicas, external databases, `database: false`,
+and `setup_command` are incompatible with cloning selected roles.
+
+Pruning is optional. With `prune: true`, include additional cloned roles in
+`databases` as well. A primary clone can't be combined with `before_database_drop`
+because that callback could release resources belonging to the main checkout.
+Cleanup blocks the callback if either the worktree registration or the database
+metadata identifies a cloned primary. This also protects copies when branches
+use different schema search paths. Disable the callback before cleaning up such a copy.
+
+Upgrade branches that run cleanup to Railtree 0.2.0 or later before cloning
+the primary. Railtree marks the checkout and any existing registration before
+publishing the copy. Older clients reject the marker or registry and stop cleanup
+for that app, including unrelated worktrees. Use a current checkout to prune
+after removal. Keep the markers and registry intact.
+
 ## Sessions and URLs
 
 Railtree suffixes the configured session key in linked development checkouts. It preserves the
@@ -100,6 +162,7 @@ Set options in an existing `config/worktree.yml` directly.
 | `--orca` | Adds `orca.yaml` with a setup hook and, with `--prune`, an archive hook. |
 | `--codex` | Adds a setup command to a new `.codex/environments/environment.toml`. |
 | `--claude` | Adds a session hook to `.claude/settings.json`, creates `.worktreeinclude` if missing, and updates an existing `.gitignore`. |
+| `--clone` | Sets `clone_databases: [primary]` to copy local PostgreSQL development data. |
 | `--prune` | Enables verified local PostgreSQL cleanup. |
 
 The generated integrations assume the agent runs from the app directory. For repository-level

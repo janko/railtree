@@ -1,5 +1,6 @@
 require "json"
 require "rails/generators"
+require "railtree/postgresql_connection"
 
 module Railtree
   module Generators
@@ -8,6 +9,7 @@ module Railtree
 
       class_option :app_name, type: :string, desc: "Application name (defaults to the directory name)"
       class_option :portless, type: :boolean, default: false, desc: "Use Portless instead of local ports"
+      class_option :clone, type: :boolean, default: false, desc: "Clone the main development PostgreSQL database"
       class_option :prune, type: :boolean, default: false, desc: "Prune registered PostgreSQL databases"
       class_option :orca, type: :boolean, default: false, desc: "Add Orca setup hooks"
       class_option :codex, type: :boolean, default: false, desc: "Add a Codex environment"
@@ -21,6 +23,7 @@ module Railtree
         unless app_name.match?(/\A[a-z][a-z0-9_]*\z/)
           raise Thor::Error, "Choose --app-name starting with a letter and using lowercase letters, digits and underscores."
         end
+        validate_clone_adapter! if options[:clone]
         install_template "worktree.yml.tt", "config/worktree.yml"
       end
 
@@ -62,10 +65,49 @@ module Railtree
         say "Run bin/worktree in a linked checkout. Customize setup and startup in config/worktree.yml."
         say "For custom authentication cookies, use Railtree.suffixed(:session_id)."
         say Portless::INSTALLATION if options[:portless]
+        if options[:clone]
+          say "Cloning requires local PostgreSQL and conventional Railtree names. Choose roles with clone_databases in config/worktree.yml."
+        elsif suggest_cloning?
+          say "PostgreSQL detected. To start new worktrees with your existing development data, add clone_databases: [primary] to config/worktree.yml."
+        end
         say "Pruning requires local PostgreSQL and conventional Railtree names. List additional development roles in config/worktree.yml." if options[:prune]
       end
 
       private
+        # Rails can report a Thor::Error with exit status zero. Fail before
+        # writing either file so automated installers can retry without --clone.
+        def validate_clone_adapter!
+          abort "--clone requires PostgreSQL and Active Record." unless defined?(ActiveRecord::Railtie)
+
+          primary = ActiveRecord::Base.configurations.configs_for(env_name: "development", name: "primary", include_hidden: true)
+          adapter = primary&.adapter
+          return if !adapter || adapter == "postgresql"
+
+          abort "--clone requires PostgreSQL. The development primary uses #{adapter}. Run the installer without --clone."
+        end
+
+        # Use the resolved configuration only. Installation can precede db:create.
+        def suggest_cloning?
+          return false unless defined?(ActiveRecord::Railtie) && Rails.env.development?
+          return false if Rails.application && Rails.application.config.railtree.before_database_drop
+
+          configs = ActiveRecord::Base.configurations
+          primary = configs.configs_for(env_name: "development", name: "primary")
+          return false unless primary&.adapter == "postgresql"
+
+          config = Config.load(destination_root)
+          return false unless config.database? && config.clone_databases.empty? && !config.setup_command
+          return false if config.external_databases.include?("primary") || primary.database != config.database("development")
+          return false if configs.configs_for(include_hidden: true).any? do |db|
+            db.env_name != "development" && db.database == primary.database
+          end
+
+          PostgreSQLConnection.local_endpoint(primary.configuration_hash)
+          true
+        rescue Error, Psych::Exception
+          false
+        end
+
         def install_template(source, destination)
           path = File.join(destination_root, destination)
           if File.exist?(path) || File.symlink?(path)

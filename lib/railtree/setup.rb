@@ -92,7 +92,8 @@ module Railtree
 
       # Do not hold the shared registry lock during migrations or seeding.
       def with_checkout_lock(action)
-        return yield unless linked_development? && (action == "archive" || (config.prune? && !action))
+        lock_setup = !action && (config.prune? || config.clone_databases.any?)
+        return yield unless linked_development? && (action == "archive" || lock_setup)
 
         File.open(worktree.git_path("#{config.name}-setup.lock"), "a") do |lock|
           raise Error, "Cannot lock worktree setup" unless lock.flock(File::LOCK_EX)
@@ -141,6 +142,9 @@ module Railtree
           command(setup_environment, *config.setup_command, out:)
           Registry.new(worktree, config).verify_setup!(setup_id) if setup_id
         elsif config.database?
+          if linked_development? && !reset && config.clone_databases.any?
+            command({ "RAILTREE_SETUP" => worktree.identity }, "bin/rails", "railtree:clone_databases", out:)
+          end
           task = reset ? "db:reset" : "db:prepare"
           if File.executable?("bin/setup") && File.read("bin/setup").include?("--skip-server")
             command(setup_environment, "bin/setup", "--skip-server", *("--reset" if reset), out:)

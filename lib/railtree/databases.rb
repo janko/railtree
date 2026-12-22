@@ -1,10 +1,13 @@
 require_relative "setup"
 require_relative "registry"
+require_relative "postgresql_connection"
 
 module Railtree
   # Setup records ownership in the existing database tasks. Cleanup uses a
   # dedicated development Rails process so it can switch the primary pool.
   class Databases
+    include PostgreSQLConnection
+
     def self.run(action)
       raise Error, "Worktree cleanup requires development" unless Rails.env.development?
       registry = Registry.new(GitWorktree.new(Rails.root), Railtree.config)
@@ -14,7 +17,8 @@ module Railtree
           raise Error, "No recorded PostgreSQL server for #{identity}. Cannot verify whether its databases are already absent. " \
             "Run bin/worktree --skip-server with prune enabled in the original checkout, or review the orphan manually if it is gone."
         end
-        new(identity, roles: entry.fetch("databases"), server: entry.fetch("server")).drop!(&verify)
+        databases = new(identity, roles: entry.fetch("databases"), server: entry.fetch("server"))
+        databases.drop!(cloned_primary: Registry.primary_clone?(entry), &verify)
       end
     rescue Error => error
       abort error.message
@@ -38,7 +42,7 @@ module Railtree
       "test" if name == @test || name.match?(@workers)
     end
 
-    def track_setup(task)
+    def register_setup
       original = ActiveRecord::Base.connection_db_config
       return unless original.adapter == "postgresql"
 
@@ -53,6 +57,13 @@ module Railtree
       ensure
         ActiveRecord::Base.establish_connection(original)
       end
+
+      @server
+    end
+
+    def track_setup(task)
+      original = ActiveRecord::Base.connection_db_config
+      return unless register_setup
 
       # A fresh app may have neither migrations nor a schema dump. Only a
       # successful CREATE issued by this task authorizes initializing metadata.
@@ -72,7 +83,7 @@ module Railtree
       end
     end
 
-    def drop!
+    def drop!(cloned_primary: false)
       raise Error, "Worktree cleanup requires development" unless Rails.env.development?
       original = ActiveRecord::Base.connection_db_config
       @config = original.configuration_hash
@@ -90,7 +101,13 @@ module Railtree
         callback = Rails.application.config.railtree.before_database_drop
         if callback && remaining.key?(@primary)
           yield
-          verify_environment!(@primary, remaining.fetch(@primary)) { invoke_callback(callback) }
+          verify_environment!(@primary, remaining.fetch(@primary)) do |metadata|
+            # The cleanup branch may see a different schema's metadata table.
+            if cloned_primary || metadata[:railtree_cloned_from]
+              raise Error, "Cannot run before_database_drop on cloned primary #{@primary}. Disable the callback before cleanup."
+            end
+            invoke_callback(callback)
+          end
         elsif callback
           warn "Skipping before_database_drop: #{@primary} is already absent"
         end
@@ -148,36 +165,14 @@ module Railtree
         end
 
         endpoints = local.map do |db|
-          settings = db.configuration_hash
           unless db.database == Railtree.database(db.env_name, db.name)
             raise Error, "Unexpected #{db.env_name} database for #{db.name}"
           end
-          host = (settings[:host] || ENV["PGHOST"]).to_s
-          socket = host.start_with?("/") && !host.include?(",")
-          unless (host.empty? || socket || %w[localhost 127.0.0.1 ::1].include?(host)) &&
-              !settings[:hostaddr] && !settings[:service] && !ENV["PGHOSTADDR"] && !ENV["PGSERVICE"]
-            raise Error, "Refusing remote or ambiguous PostgreSQL endpoint"
-          end
-          [ host, (settings[:port] || ENV["PGPORT"]).to_s ]
+          local_endpoint(db.configuration_hash)
         end
         primary = local.find { |db| db.env_name == Rails.env && db.name == "primary" }
         unless endpoints.uniq.one? && @config == primary&.configuration_hash
           raise Error, "Worktree databases must share a local PostgreSQL server"
-        end
-      end
-
-      def connect(name)
-        pool = ActiveRecord::Base.establish_connection(@config.merge(database: name))
-        pool.with_connection do |connection|
-          address = connection.select_value("SELECT host(inet_server_addr())")
-          unless connection.current_database == name && [ nil, "127.0.0.1", "::1" ].include?(address)
-            raise Error, "Unexpected PostgreSQL connection for #{name}"
-          end
-          server = connection.select_value("SELECT system_identifier::text FROM pg_catalog.pg_control_system()")
-          raise Error, "Cannot verify PostgreSQL server for #{name}" if server.blank?
-          @server ||= server
-          raise Error, "PostgreSQL server changed for #{name}" unless @server == server
-          yield connection
         end
       end
 
@@ -197,18 +192,6 @@ module Railtree
           raise Error, "Another user owns #{name}" unless owned
           raise Error, "Active connections to #{name}" unless sessions.zero?
           [ name, oid ]
-        end
-      end
-
-      def verify_environment!(name, oid)
-        connect(name) do |connection|
-          actual = connection.select_value("SELECT oid FROM pg_database WHERE datname = current_database()")
-          raise Error, "Database changed for #{name}" unless actual == oid
-          metadata = connection.pool.internal_metadata
-          unless metadata.table_exists? && metadata[:environment] == environment_for(name)
-            raise Error, "Missing or unexpected Rails environment metadata in #{name}"
-          end
-          yield if block_given?
         end
       end
   end

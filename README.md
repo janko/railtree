@@ -73,6 +73,7 @@ to namespace external resources such as Redis keys or job queues. Railtree leave
 resources to the application.
 
 The Railtie merges the local host, port, and protocol into route and mailer URL defaults.
+In the main checkout this applies when you set `PORT` or enable Portless.
 Disable individual integrations in your Rails configuration as needed.
 
 ```ruby

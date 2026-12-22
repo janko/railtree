@@ -13,7 +13,8 @@ module Railtree
       app.config.x.worktree = Railtree.current
 
       next unless Rails.env.development? && Rails.root.join(Config::FILE).file?
-      next unless options.urls && options.portless != false && (Railtree.current || Railtree.config.portless?)
+      next unless options.urls && options.portless != false
+      next unless Railtree.current || Railtree.config.portless? || ENV.key?("PORT")
 
       url_options = Railtree.url_options
       if options.mailer && app.config.respond_to?(:action_mailer)

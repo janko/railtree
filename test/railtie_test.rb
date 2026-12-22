@@ -17,6 +17,20 @@ class RailtieTest < Minitest::Test
     assert_nil result.fetch("worktree")
   end
 
+  def test_main_checkout_uses_explicit_port_unless_url_integration_is_disabled
+    File.write(File.join(@main, "config/worktree.yml"), "name: app\n")
+    result = boot(@main, "PORT" => "4100", "CUSTOM" => "1")
+    expected = { "host" => "localhost", "protocol" => "http", "port" => 4100 }
+    assert_equal expected.merge("script_name" => "/mail"), result.fetch("mailer_url_options")
+    assert_equal expected.merge("script_name" => "/app"), result.fetch("route_url_options")
+
+    [ { "PORT" => nil }, { "PORT" => "4100", "DISABLE_URLS" => "1" } ].each do |variables|
+      result = boot(@main, variables.merge("CUSTOM" => "1"))
+      assert_equal({ "script_name" => "/mail", "port" => 3000 }, result.fetch("mailer_url_options"))
+      assert_equal({ "script_name" => "/app" }, result.fetch("route_url_options"))
+    end
+  end
+
   def test_linked_development_isolates_databases_cookies_and_urls
     identity = Railtree::GitWorktree.new(@linked).identity
     result = boot(@linked, "PORTLESS_URL" => "https://review.example.test:8443")
@@ -132,11 +146,12 @@ class RailtieTest < Minitest::Test
           config.load_defaults Rails::VERSION::STRING.to_f
           config.eager_load = false
           config.logger = Logger.new(nil)
+          config.railtree.urls = false if ENV["DISABLE_URLS"]
           config.api_only = true if ENV["API_ONLY"]
           config.session_store :disabled if ENV["DISABLE_SESSION"]
           if ENV["CUSTOM"]
             config.session_store :cache_store, key: "_custom", expire_after: 3600
-            config.action_mailer.default_url_options = { script_name: "/mail" }
+            config.action_mailer.default_url_options = { script_name: "/mail", port: 3000 }
             Rails.application.routes.default_url_options = { script_name: "/app" }
           end
           config.x.authentication_cookie_name = Railtree.suffixed(:session_id)

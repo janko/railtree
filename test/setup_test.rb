@@ -178,14 +178,14 @@ class SetupTest < Minitest::Test
     assert_equal "portless #{service_name(@linked)} bin/dev", calls(@linked).last
   end
 
-  def test_the_launcher_works_outside_the_checkout_and_forwards_arguments
-    prepare(@linked)
+  def test_server_command_runs_from_the_checkout_and_forwards_configured_arguments
+    prepare(@linked, "server_command" => %w[bin/rails server --pid tmp/server.pid])
 
-    output, status = run_script(@linked, "dev", "--pid", "tmp/server.pid")
+    output, status = run_script(@linked, "worktree", "--server")
 
     assert status.success?, output
-    assert_equal [ "portless #{service_name(@linked)} ./bin/rails server --pid tmp/server.pid" ], calls(@linked)
-    assert_equal File.realpath(@linked), File.read(File.join(@linked, "calls.cwd"))
+    assert_equal [ "portless #{service_name(@linked)} bin/rails server --pid tmp/server.pid" ], calls(@linked)
+    assert_equal @linked, File.read(File.join(@linked, "calls.cwd"))
   end
 
   def test_agent_hook_skips_the_main_checkout
@@ -260,12 +260,7 @@ class SetupTest < Minitest::Test
         require "railtree/setup"
         Railtree::Setup.new(File.expand_path("..", __dir__)).run(ARGV)
       RUBY
-      script(path, "dev", <<~RUBY)
-        $LOAD_PATH.unshift #{LIB.inspect}
-        require "railtree/server"
-        Railtree::Server.run(File.expand_path("..", __dir__), ARGV)
-      RUBY
-      %w[setup rails].each do |command|
+      %w[setup rails dev].each do |command|
         script(path, command, <<~RUBY)
           # Accept --skip-server just like a generated Rails bin/setup.
           puts "setup output"

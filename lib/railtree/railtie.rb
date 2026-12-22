@@ -23,13 +23,19 @@ module Railtree
       app.config.hosts << url_options.fetch(:host) unless app.config.hosts.empty?
     end
 
-    initializer "railtree.session", after: :setup_default_session_store, before: :build_middleware_stack do |app|
-      config = app.config
-      next unless Rails.env.development? && Railtree.current && config.railtree.session_store
-      next if config.api_only || !config.session_store || !Rails.root.join(Config::FILE).file?
+    # A Railtie depending on a Rails finisher pulls the main autoloader ahead
+    # of config/initializers. Register this on the application, after its engines.
+    config.before_configuration do |application|
+      next unless Rails.env.development?
 
-      key = config.session_options[:key] || "_#{Railtree.config.name}_session"
-      config.session_options[:key] = Railtree.suffixed(key)
+      application.initializer "railtree.session", after: :setup_default_session_store, before: :build_middleware_stack do |app|
+        config = app.config
+        next unless config.railtree.session_store && Railtree.current
+        next if config.api_only || !config.session_store || !Rails.root.join(Config::FILE).file?
+
+        key = config.session_options[:key] || "_#{Railtree.config.name}_session"
+        config.session_options[:key] = Railtree.suffixed(key)
+      end
     end
 
     initializer "railtree.database_guard", before: "active_record.initialize_database" do |app|

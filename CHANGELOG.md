@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.1
+
+- Keep Rails application initializers ahead of autoloading. In 0.1.0, configuring
+  session isolation could cause Zeitwerk to miss custom acronyms and break boot
+  even in test and production.
+
 ## 0.1.0
 
 First public release of Railtree for Ruby 3.3+ and Rails 8.

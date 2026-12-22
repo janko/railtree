@@ -1,0 +1,361 @@
+require "test_helper"
+require "railtree/setup"
+require "railtree/registry"
+require_relative "support/postgresql"
+
+class DatabaseClonerTest < Minitest::Test
+  include RepositoryFixture
+  include PostgreSQL
+
+  def setup
+    super
+    @source = database("development", nil)
+    @target = database("development")
+    enable_cloning
+  end
+
+  def test_selected_roles_are_copied_once_before_migrations_and_can_be_archived
+    enable_cloning("primary, queue")
+    create(@source, token: "main")
+    create(database("development_queue", nil), token: "jobs")
+    create(database("development_cable", nil), token: "ignored")
+    File.write(File.join(@linked, "db/migrate/20260101000000_create_widgets.rb"), <<~MIGRATION)
+      class CreateWidgets < ActiveRecord::Migration[8.0]
+        def change
+          create_table :widgets
+        end
+      end
+    MIGRATION
+    output = run_ok(@linked, "--skip-server")
+    clone_supported = @admin.exec("SELECT 1 FROM pg_settings WHERE name = 'file_copy_method' AND 'clone' = ANY(enumvals)").ntuples == 1
+    if clone_supported
+      assert_match(/FILE_COPY \(clone\)|ordinary template copy \(filesystem cloning unsupported\)/, output)
+    else
+      assert_includes output, "ordinary template copy"
+    end
+    assert_equal "main", token(@target)
+    assert_equal "jobs", token(database("development_queue"))
+    refute table?(database("development_cable"), "resources")
+    assert_equal "0", connection(database("test")) { |db| db.exec("SELECT count(*) FROM resources").getvalue(0, 0) }
+    assert table?(@target, "widgets")
+    refute table?(@source, "widgets")
+    connection(@target) { |db| db.exec("UPDATE resources SET token = 'edited'") }
+    assert_includes run_ok(@linked, "--skip-server"), "Keeping existing #{@target}"
+    assert_equal "edited", token(@target)
+    assert_equal "main", token(@source)
+    run_ok(@linked, "archive")
+    refute_includes names, @target
+    assert_equal "main", token(@source)
+  end
+
+  def test_busy_source_uses_live_dump_without_pruning
+    enable_cloning(prune: false)
+    create(@source, token: "busy")
+    connection(@source) do |client|
+      output = run_ok(@linked, "--agent-hook")
+      assert_includes output, "pg_dump/pg_restore"
+      assert_equal "busy", token(@target)
+      assert_equal "busy", client.exec("SELECT token FROM resources").getvalue(0, 0)
+    end
+    assert_empty run_ok(@linked, "--agent-hook")
+  end
+
+  def test_copy_preserves_non_utf8_encoding_on_idle_and_busy_sources
+    enable_cloning("primary, queue")
+    queue = database("development_queue", nil)
+    [@source, queue].each do |name|
+      create(name, token: "original", options: "TEMPLATE template0 ENCODING 'LATIN1' LC_COLLATE 'C' LC_CTYPE 'C'")
+    end
+    connection(queue) { run_ok(@linked, "--skip-server") }
+    assert_equal locale(@source), locale(@target)
+    assert_equal locale(queue), locale(database("development_queue"))
+  end
+
+  def test_only_unsupported_filesystem_clone_errors_fall_back
+    # Exercise the real PostgreSQL error and Active Record exception translation,
+    # including on a volume where native cloning would have succeeded.
+    create(@source, token: "main", options: "TEMPLATE template0 ENCODING 'LATIN1' LC_COLLATE 'C' LC_CTYPE 'C'")
+    File.open(File.join(@linked, "config/application.rb"), "a") do |file|
+      file.puts <<~'RUBY'
+        require "active_record/connection_adapters/postgresql_adapter"
+        module UnsupportedVolume
+          def select_value(sql, ...)
+            return 1 if sql.to_s.include?("name = 'file_copy_method'")
+            super
+          end
+
+          def execute(sql, ...)
+            return if sql.start_with?("SET file_copy_method")
+            if sql.include?("STRATEGY = FILE_COPY")
+              reason = ENV.fetch("CLONE_ERROR")
+              sql = %Q{DO $$ BEGIN RAISE EXCEPTION 'could not clone file "from" to "to": #{reason}' USING ERRCODE = 'XX000'; END $$}
+            end
+            super(sql, ...)
+          end
+        end
+        ActiveRecord::ConnectionAdapters::PostgreSQLAdapter.prepend(UnsupportedVolume)
+      RUBY
+    end
+
+    assert_failure(/Input.*output error/, env: { "CLONE_ERROR" => "Input/output error" })
+    refute_includes names, @target
+    output = run_ok(@linked, "--skip-server", env: { "CLONE_ERROR" => "Operation not supported" })
+    assert_includes output, "ordinary template copy (filesystem cloning unsupported)"
+    assert_equal "main", token(@target)
+    assert_equal locale(@source), locale(@target)
+  end
+
+  def test_busy_source_preserves_icu_locale_and_rules
+    skip "PostgreSQL build lacks ICU" if @admin.exec("SELECT 1 FROM pg_collation WHERE collprovider = 'i' LIMIT 1").ntuples.zero?
+    options = "TEMPLATE template0 LOCALE_PROVIDER icu ICU_LOCALE 'de-DE'"
+    options += " ICU_RULES '&a < g'" if @admin.server_version >= 160000
+    create(@source, token: "main", options:)
+    connection(@source) { run_ok(@linked, "--skip-server") }
+    assert_equal locale(@source), locale(@target)
+  end
+
+  def test_localized_diagnostics_use_an_ordinary_template_without_attempting_file_copy
+    create(@source, token: "main")
+    File.open(File.join(@linked, "config/application.rb"), "a") do |file|
+      file.puts <<~'RUBY'
+        require "active_record/connection_adapters/postgresql_adapter"
+        module LocalizedPostgres
+          def select_value(sql, ...)
+            return 1 if sql.to_s.include?("name = 'file_copy_method'")
+            return "de_DE.UTF-8" if sql == "SHOW lc_messages"
+            super
+          end
+
+          def execute(sql, ...)
+            raise "Unexpected clone attempt" if sql.include?("STRATEGY = FILE_COPY") || sql == "SET file_copy_method = clone"
+            super
+          end
+        end
+        ActiveRecord::ConnectionAdapters::PostgreSQLAdapter.prepend(LocalizedPostgres)
+      RUBY
+    end
+    assert_includes run_ok(@linked, "--skip-server"), "ordinary template copy (localized diagnostics)"
+    assert_equal "main", token(@target)
+  end
+
+  def test_dump_tools_receive_resolved_ssl_options
+    create(@source, token: "shared")
+    yaml = File.join(@linked, "config/database.yml")
+    File.write(yaml, File.read(yaml).sub("adapter: postgresql", <<~OPTIONS.strip.gsub("\n", "\n  ")))
+      adapter: postgresql
+      sslcert: /example/client.crt
+      sslkey: /example/client.key
+      sslrootcert: /example/root.crt
+      connect_timeout: 12
+    OPTIONS
+    tools = File.join(@directory, "tools")
+    Dir.mkdir(tools)
+    %w[pg_dump pg_restore].each do |tool|
+      executable = File.join(tools, tool)
+      File.write(executable, <<~SH)
+        #!/bin/sh
+        test "$PGSSLCERT" = /example/client.crt && test "$PGSSLKEY" = /example/client.key &&
+          test "$PGSSLROOTCERT" = /example/root.crt && test "$PGCONNECT_TIMEOUT" = 12 || exit 2
+        PATH="$ORIGINAL_PATH" exec #{tool} "$@"
+      SH
+      File.chmod(0o755, executable)
+    end
+    env = { "PATH" => "#{tools}:#{ENV.fetch('PATH')}", "ORIGINAL_PATH" => ENV.fetch("PATH") }
+    connection(@source) do
+      assert_includes run_ok(@linked, "--skip-server", env:), "pg_dump/pg_restore"
+    end
+    assert_equal "shared", token(@target)
+  end
+
+  def test_schema_dump_cannot_overwrite_a_copy_without_migration_history
+    create(@source, token: "preserve me")
+    connection(@source) { |db| db.exec("DROP TABLE schema_migrations") }
+    File.write(File.join(@linked, "db/schema.rb"), <<~SCHEMA)
+      ActiveRecord::Schema[8.0].define do
+        create_table(:resources, force: :cascade) { |t| t.string :token }
+      end
+    SCHEMA
+    assert_failure(/without a migration table/)
+    refute_includes names, @target
+    assert_empty names.grep(/\Arailtree_clone_/)
+    refute File.exist?(@events)
+    assert_equal "preserve me", token(@source)
+  end
+
+  def test_missing_source_and_preexisting_target_use_normal_preparation
+    output = run_ok(@linked, "--skip-server")
+    assert_includes output, "#{@source} is missing"
+    assert_includes names, @target
+    create(@source, token: "new")
+    assert_includes run_ok(@linked, "--skip-server"), "Keeping existing #{@target}"
+    refute table?(@target, "resources")
+  end
+
+  def test_reset_rebuilds_from_schema_instead_of_cloning
+    File.unlink(File.join(@linked, "bin/setup"))
+    File.write(File.join(@linked, "db/schema.rb"), "ActiveRecord::Schema[8.0].define { create_table :widgets }")
+    File.write(File.join(@linked, "db/seeds.rb"), "")
+    create(@source, token: "main")
+    create(@target, token: "old")
+    run_ok(@linked, "--reset", "--skip-server")
+    assert table?(@target, "widgets")
+    refute table?(@target, "resources")
+    assert_equal "main", token(@source)
+  end
+
+  def test_agent_hooks_serialize_without_pruning
+    enable_cloning(prune: false)
+    create(@source, token: "main")
+    results = Array.new(2) { Thread.new { run_app(@linked, "--agent-hook") } }.map(&:value)
+    results.each { |out, status| assert status.success?, out }
+    assert_equal 1, results.count { |out, _| out.include?("Copied #{@source}") }
+    assert_equal "setup\n", File.read(@events)
+    assert_equal "main", token(@target)
+  end
+
+  def test_callback_cannot_act_on_a_copy_even_from_a_different_checkout
+    create(@source, token: "main")
+    env = { "CALLBACK" => "yes" }
+    assert_failure(/before_database_drop/, env:)
+    refute_includes names, @target
+    run_ok(@linked, "--skip-server")
+    # Both 0.1.x validators require an unprefixed UUID, even if the older
+    # branch discovers the checkout again before removing it.
+    marker = File.read(@tree.git_path("#{@app}-instance"))
+    registration = JSON.parse(File.read(File.join(@tree.common_dir, "#{@app}-worktrees.json"))).fetch(@linked)
+    refute_match Railtree::Registry::UUID, marker
+    assert_equal marker, registration.fetch("instance")
+    remove_linked
+    out, status = run_app(@main, "prune", env:)
+    refute status.success?, out
+    assert_includes out, "Cannot run before_database_drop"
+    assert_equal "setup\n", File.read(@events)
+    assert_equal "main", token(@target)
+    run_ok(@main, "prune")
+    refute_includes names, @target
+    assert_equal "main", token(@source)
+  end
+
+  def test_metadata_blocks_a_callback_even_with_an_ordinary_registration
+    register_linked
+    create(@target, token: "shared")
+    connection(@target) do |db|
+      db.exec_params("INSERT INTO ar_internal_metadata (key, value) VALUES ('railtree_cloned_from', $1)", [@source])
+    end
+    output, status = run_app(@linked, "archive", env: { "CALLBACK" => "yes" })
+    refute status.success?, output
+    assert_includes output, "Cannot run before_database_drop"
+    refute File.exist?(@events)
+    assert_equal "shared", token(@target)
+  end
+
+  def test_registry_blocks_a_callback_when_the_cleanup_branch_sees_unmarked_metadata
+    create(@source, token: "shared")
+    connection(@source) do |db|
+      db.exec(<<~SQL)
+        CREATE SCHEMA alternate;
+        CREATE TABLE alternate.ar_internal_metadata (LIKE public.ar_internal_metadata INCLUDING ALL);
+        INSERT INTO alternate.ar_internal_metadata SELECT * FROM public.ar_internal_metadata;
+      SQL
+    end
+    yaml = File.join(@linked, "config/database.yml")
+    File.write(yaml, File.read(yaml).sub("primary:", "primary:\n    schema_search_path: alternate,public"))
+    run_ok(@linked, "--skip-server")
+    connection(@target) do |db|
+      assert_equal @source, db.exec("SELECT value FROM alternate.ar_internal_metadata WHERE key = 'railtree_cloned_from'").getvalue(0, 0)
+      assert_empty db.exec("SELECT value FROM public.ar_internal_metadata WHERE key = 'railtree_cloned_from'").values
+    end
+    remove_linked
+    output, status = run_app(@main, "prune", env: { "CALLBACK" => "yes" })
+    refute status.success?, output
+    assert_includes output, "Cannot run before_database_drop"
+    assert_equal "setup\n", File.read(@events)
+    assert_equal "shared", token(@target)
+    assert_equal [@linked], @registry.run("prune")
+    run_ok(@main, "prune")
+    refute_includes names, @target
+    assert_equal "shared", token(@source)
+  end
+
+  def test_failed_dump_missing_tools_and_interrupted_copy_do_not_publish_partial_databases
+    create(@source, token: "main")
+    connection(@source) do
+      tools = File.join(@directory, "tools")
+      Dir.mkdir(tools)
+      git_bin = ENV.fetch("PATH").split(File::PATH_SEPARATOR).map { |dir| File.join(dir, "git") }.find { |path| File.executable?(path) }
+      File.symlink(git_bin, File.join(tools, "git"))
+      assert_failure(/Install PostgreSQL client tools/, env: { "PATH" => tools })
+      dump = File.join(tools, "pg_dump")
+      env = { "PATH" => "#{tools}:#{ENV.fetch('PATH')}" }
+      File.write(dump, "#!/bin/sh\nexit 1\n")
+      File.chmod(0o755, dump)
+      assert_failure(/pg_dump or pg_restore failed/, env:)
+      File.write(dump, "#!/bin/sh\nkill -INT $PPID\n")
+      assert_failure(/Interrupt|aborted|clone_databases failed/, env:)
+      refute_includes names, @target
+      assert_empty names.grep(/\Arailtree_clone_/)
+      refute File.exist?(Railtree::Setup.marker_path(@tree, config))
+    end
+    run_ok(@linked, "--agent-hook")
+    assert_equal "main", token(@target)
+  end
+
+  def test_source_must_be_development_and_owned_by_the_current_user
+    create(@source, "production")
+    assert_failure(/environment metadata/)
+    @admin.exec("ALTER DATABASE #{@source} OWNER TO pg_database_owner")
+    assert_failure(/Another user owns/)
+    refute_includes names, @target
+  end
+
+  def test_refuses_unknown_roles_replicas_unconventional_names_and_unsafe_connections
+    enable_cloning("unknown", prune: false)
+    assert_failure(/managed PostgreSQL/)
+    enable_cloning(prune: false)
+    yaml = File.join(@linked, "config/database.yml")
+    original = File.read(yaml)
+    {
+      original.sub("primary:", "primary:\n    replica: true") => /managed PostgreSQL/,
+      original.sub('<%= Railtree.database("development") %>', "custom") => /conventional source #{@source}/,
+      original.sub('<%= Railtree.database("development") %>', @app) => /conventional source #{@source}/,
+      original.sub("#{@app}_production", @source) => /outside development/,
+      original.sub(@socket, "remote.invalid") => /remote or ambiguous/
+    }.each do |settings, pattern|
+      File.write(yaml, settings)
+      assert_failure(pattern)
+    end
+    refute_includes names, @target
+  end
+
+  private
+    def assert_failure(pattern, env: {})
+      out, status = run_app(@linked, "--skip-server", env:)
+      refute status.success?, out
+      assert_match pattern, out
+    end
+
+    def enable_cloning(roles = "primary", prune: true)
+      File.write(File.join(@linked, "config/worktree.yml"), <<~YAML)
+        name: #{@app}
+        prune: #{prune}
+        databases: [queue, cable]
+        clone_databases: [#{roles}]
+      YAML
+    end
+
+    def locale(name)
+      @admin.exec_params(<<~SQL, [name]).first
+        SELECT encoding, datcollate, datctype, datlocprovider, to_jsonb(d)->>'datlocale' AS locale,
+               to_jsonb(d)->>'daticulocale' AS icu_locale, to_jsonb(d)->>'daticurules' AS rules
+        FROM pg_database d WHERE datname = $1
+      SQL
+    end
+
+    def token(name)
+      connection(name) { |db| db.exec("SELECT token FROM resources").getvalue(0, 0) }
+    end
+
+    def table?(name, table)
+      connection(name) { |db| db.exec_params("SELECT to_regclass($1)", [table]).getvalue(0, 0) }
+    end
+end

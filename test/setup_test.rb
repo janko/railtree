@@ -1,4 +1,5 @@
 require "test_helper"
+require "socket"
 
 class SetupTest < Minitest::Test
   include RepositoryFixture
@@ -16,6 +17,29 @@ class SetupTest < Minitest::Test
     assert_equal [ @linked ], JSON.parse(File.read(registry)).keys
   end
 
+  def test_cloning_only_runs_for_normal_linked_development_setup
+    [ @main, @linked ].each do |dir|
+      prepare(dir, "clone_databases" => ["primary"], "portless" => false)
+      output, status = run_script(dir, "worktree", "--skip-server")
+      assert status.success?, output
+      expected = dir == @linked ? ["rails railtree:clone_databases", "setup --skip-server", "rails db:prepare"] : ["setup --skip-server"]
+      assert_equal expected, calls(dir)
+    end
+    File.delete(File.join(@linked, "calls"))
+    output, status = run_script(@linked, "worktree", "--skip-server", variables: { "RAILS_ENV" => "test" })
+    assert status.success?, output
+    assert_equal ["setup --skip-server"], calls(@linked)
+  end
+
+  def test_incompatible_cloning_settings_are_rejected
+    settings = { "name" => "app", "clone_databases" => ["primary"] }
+    [ { "database" => false }, { "setup_command" => ["bin/custom"] }, { "external_databases" => ["primary"] },
+      { "prune" => true, "clone_databases" => ["queue"] }, { "clone_databases" => true },
+      { "clone_databases" => [""] } ].each do |override|
+      assert_raises(Railtree::Error) { Railtree::Config.new(@linked, settings.merge(override)) }
+    end
+  end
+
   def test_existing_dev_script_gets_a_stable_port_or_explicit_override
     prepare(@linked, "portless" => false)
     script(@linked, "dev", 'puts ENV.fetch("PORT")')
@@ -25,11 +49,11 @@ class SetupTest < Minitest::Test
     assert_includes 10_000...30_000, port.to_i
     assert_empty calls(@linked).grep(/portless/)
     assert_equal port, run_script(@linked, "worktree", "--server", variables: { "PORT" => nil }).first.strip
-    assert_equal "4321", run_script(@linked, "worktree", "--server", variables: { "PORT" => "4321" }).first.strip
+    override = TCPServer.open("127.0.0.1", 0) { |server| server.local_address.ip_port.to_s }
+    assert_equal override, run_script(@linked, "worktree", "--server", variables: { "PORT" => override }).first.strip
   end
 
   def test_reports_a_port_conflict
-    require "socket"
     prepare(@linked, "portless" => false)
     TCPServer.open("127.0.0.1", 0) do |server|
       port = server.local_address.ip_port.to_s

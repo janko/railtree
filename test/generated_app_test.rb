@@ -8,7 +8,8 @@ class GeneratedAppTest < Minitest::Test
   include RepositoryFixture
 
   def test_stock_sqlite
-    generate
+    generate(reject_clone: true)
+    refute_includes @install_output, "PostgreSQL detected"
     prepare
     assert File.file?(File.join(@linked, "storage/development.sqlite3"))
     assert File.file?(File.join(@linked, "storage/test.sqlite3"))
@@ -17,7 +18,8 @@ class GeneratedAppTest < Minitest::Test
   end
 
   def test_api_without_active_record
-    generate("--api", "--skip-active-record")
+    generate("--api", "--skip-active-record", reject_clone: true)
+    refute_includes @install_output, "PostgreSQL detected"
     refute YAML.safe_load_file(File.join(@main, "config/worktree.yml")).fetch("database")
     prepare
     run_ok(@linked, "bin/rails", "runner", 'abort if defined?(ActiveRecord::Base) || Rails.application.middleware.any? { |m| m.name.include?("Session::") }')
@@ -27,20 +29,40 @@ class GeneratedAppTest < Minitest::Test
     socket = PostgreSQL.start
     skip "PostgreSQL tools unavailable" unless socket
     generate("--database=postgresql", connection: "host: #{socket}\n  username: rw_test\n  port: 5432")
+    assert_includes @install_output, "PostgreSQL detected"
+    assert_includes @install_output, "add clone_databases: [primary] to config/worktree.yml"
+    refute YAML.safe_load_file(File.join(@main, "config/worktree.yml")).key?("clone_databases")
     prepare
     check_server_databases
   end
 
+  def test_postgresql_clone_install_with_stock_database_configuration
+    socket = PostgreSQL.start
+    skip "PostgreSQL tools unavailable" unless socket
+    generate("--database=postgresql", install: ["--clone"], connection: "host: #{socket}\n  username: rw_test\n  port: 5432")
+    refute_includes @install_output, "PostgreSQL detected"
+    refute_includes run_ok(@main, "bin/rails", "generate", "railtree:install"), "PostgreSQL detected"
+    File.write(File.join(@main, "db/schema.rb"), "ActiveRecord::Schema[8.0].define { create_table(:notes) { |t| t.string :title } }")
+    run_ok(@main, "bin/rails", "db:prepare")
+    run_ok(@main, "bin/rails", "runner", %q{ActiveRecord::Base.connection.execute("INSERT INTO notes (title) VALUES ('example')")})
+
+    output = run_ok(@linked, "bin/worktree", "--skip-server")
+    assert_includes output, "Copied main_development to main_"
+    assert_equal "example", run_ok(@linked, "bin/rails", "runner",
+      'puts ActiveRecord::Base.connection.select_value("SELECT title FROM notes")').lines.last.strip
+  end
+
   def test_mysql
     with_mysql do |socket|
-      generate("--database=trilogy", connection: "socket: #{socket}\n  username: root")
+      generate("--database=trilogy", connection: "socket: #{socket}\n  username: root", reject_clone: true)
+      refute_includes @install_output, "PostgreSQL detected"
       prepare
       check_server_databases
     end
   end
 
   private
-    def generate(*options, connection: nil)
+    def generate(*options, connection: nil, install: [], reject_clone: false)
       @env = ENV.keys.grep(/\A(?:PG|MYSQL|.*DATABASE_URL\z)/).to_h { |key| [ key, nil ] }
       @env.merge!("RAILS_ENV" => "development", "RAILS_MASTER_KEY" => nil, "PORT" => nil,
         "PORTLESS_URL" => nil, "BUNDLE_GEMFILE" => Bundler.default_gemfile.to_s)
@@ -52,7 +74,14 @@ class GeneratedAppTest < Minitest::Test
         File.write(path, yaml.sub("default: &default", "default: &default\n  #{connection}"))
       end
       original = File.read(File.join(@main, "bin/dev")) if File.exist?(File.join(@main, "bin/dev"))
-      run_ok(@main, "bin/rails", "generate", "railtree:install")
+      if reject_clone
+        output, status = Open3.capture2e(@env, "bin/rails", "generate", "railtree:install", "--clone", chdir: @main)
+        refute status.success?, output
+        assert_includes output, "--clone requires PostgreSQL"
+        refute File.exist?(File.join(@main, "config/worktree.yml"))
+        refute File.exist?(File.join(@main, "bin/worktree"))
+      end
+      @install_output = run_ok(@main, "bin/rails", "generate", "railtree:install", *install)
       assert_equal original, File.read(File.join(@main, "bin/dev")) if original
       git(@main, "add", "app", "bin", "config", "Rakefile", "Gemfile", ":!config/master.key")
       git(@main, "add", "db") if File.directory?(File.join(@main, "db"))

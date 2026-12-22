@@ -32,6 +32,14 @@ module Railtree
           end
           source = db.fetch("database")
           target = isolated_name(db, env, role)
+          # Custom names can produce the same isolated name as a conventional
+          # one. Check the original before replacing it, allowing Railtree.database.
+          if env == "development" && @config.clone_databases.include?(role) && ENV["RAILTREE_SETUP"] == @tree.identity
+            conventional = @config.database(env, role)
+            unless source == conventional || source == @config.database(env, role, identity: @tree.identity)
+              raise Error, "Cloning development.#{role} requires the conventional source #{conventional}. Check name in #{Config::FILE}."
+            end
+          end
           # Writers and replicas may intentionally name the same source.
           adapter = db["adapter"] == "trilogy" ? "mysql2" : db["adapter"]
           original, owner = targets[[adapter, target]] ||= [ source, "#{env}.#{role}" ]

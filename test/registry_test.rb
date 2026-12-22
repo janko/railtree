@@ -49,6 +49,34 @@ class RegistryTest < Minitest::Test
     assert_empty entries
   end
 
+  def test_protecting_an_unregistered_clone_does_not_authorize_pruning
+    @linked_registry.protect_primary_clone("123456")
+    refute File.exist?(@file)
+    marker = File.read(@tree.git_path("codetryout-instance"))
+    refute_match Railtree::Registry::UUID, marker
+    @registry.run("prune")
+    assert_equal marker, entries.fetch(@linked).fetch("instance")
+    refute entries.fetch(@linked).key?("server")
+  end
+
+  def test_clone_protection_recovers_between_registry_and_marker_writes
+    @linked_registry.run("prepare")
+    @linked_registry.record_setup("123456", ["queue"])
+    marker = @tree.git_path("codetryout-instance")
+    uuid = File.read(marker)
+    assert_raises(Railtree::Error) { @linked_registry.protect_primary_clone("987654") }
+    assert_equal uuid, File.read(marker)
+    @linked_registry.protect_primary_clone("123456")
+    File.write(marker, uuid)
+    assert_empty @linked_registry.run("prepare")
+    @linked_registry.protect_primary_clone("123456")
+    @linked_registry.record_setup("123456", ["cable"])
+    entry = entries.fetch(@linked)
+    refute_match Railtree::Registry::UUID, entry.fetch("instance")
+    assert_equal entry.fetch("instance"), File.read(marker)
+    assert_equal %w[queue cable], entry.fetch("databases")
+  end
+
   def test_requires_both_git_and_filesystem_removal
     @registry.run("prune")
     File.rename(@linked, "#{@linked}-away")

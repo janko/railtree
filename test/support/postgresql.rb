@@ -9,7 +9,7 @@ module PostgreSQL
   end
 
   def self.start_cluster
-    bin = IO.popen([ "pg_config", "--bindir" ], &:read).strip
+    bin = ENV.fetch("RAILTREE_PG_BIN") { IO.popen([ "pg_config", "--bindir" ], &:read).strip }
     initdb = File.join(bin, "initdb")
     return unless File.executable?(initdb)
 
@@ -77,11 +77,12 @@ module PostgreSQL
     @admin.exec("SELECT datname FROM pg_database").column_values(0)
   end
 
-  def create(name, environment = "development", token: nil)
-    @admin.exec("CREATE DATABASE #{@admin.quote_ident(name)}")
+  def create(name, environment = "development", token: nil, options: "")
+    @admin.exec("CREATE DATABASE #{@admin.quote_ident(name)} #{options}")
     return unless environment
     connection(name) do |db|
-      db.exec("CREATE TABLE ar_internal_metadata (key text PRIMARY KEY, value text)")
+      db.exec("CREATE TABLE schema_migrations (version varchar PRIMARY KEY)")
+      db.exec("CREATE TABLE ar_internal_metadata (key text PRIMARY KEY, value text, created_at timestamp, updated_at timestamp)")
       db.exec_params("INSERT INTO ar_internal_metadata VALUES ('environment', $1)", [ environment ])
       if token
         db.exec("CREATE TABLE resources (id serial PRIMARY KEY, token text)")

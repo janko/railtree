@@ -49,6 +49,16 @@ module Railtree
     rake_tasks do
       next unless ENV["RAILTREE_SETUP"]
 
+      task "railtree:clone_databases" => "db:load_config" do
+        unless Rails.env.development? && Railtree.current && ENV["RAILTREE_SETUP"] == Railtree.identity
+          abort "Database cloning requires a linked development checkout"
+        end
+        require_relative "database_cloner"
+        Railtree::DatabaseCloner.new.run
+      rescue Railtree::Error => error
+        abort error.message
+      end
+
       task = (Rake.application.top_level_tasks & %w[db:prepare db:reset]).first
       next unless task
 

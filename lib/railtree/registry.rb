@@ -2,7 +2,7 @@ require "active_support/core_ext/file/atomic"
 require "json"
 require "securerandom"
 
-module RailsWorktree
+module Railtree
   # Shared by all branches of one clone. Keep the lock separate from the file
   # being atomically replaced, including while a callback or DROP is in flight.
   class Registry
@@ -18,7 +18,7 @@ module RailsWorktree
 
     # Older registrations contain only the checkout identity and UUID. Only
     # setup inside that same instance can bind it to a PostgreSQL cluster.
-    def record_setup(server, roles)
+    def record_setup(server, roles, setup_id: nil)
       locked do |entries|
         entry = entries.fetch(@root)
         _, live = inventory
@@ -30,10 +30,23 @@ module RailsWorktree
         end
 
         updated = entry.merge("server" => server, "databases" => entry.fetch("databases", []) | roles)
+        updated["setup_id"] = setup_id if setup_id
         raise Error, "Invalid PostgreSQL server or roles for #{@root}" unless valid_database_settings?(updated)
         return if entry == updated
         entries[@root] = updated
         save(entries)
+      end
+    end
+
+    # A registration from a previous run cannot confirm what a custom script
+    # prepared this time, even when the checkout is still the same.
+    def verify_setup!(setup_id)
+      locked do |entries|
+        entry = entries[@root]
+        _, live = inventory
+        unless entry && entry["server"] && entry["setup_id"] == setup_id && same_checkout?(entry, live[@root])
+          raise Error, "Custom setup did not register this PostgreSQL checkout. Run bin/rails db:prepare inside setup_command or disable pruning."
+        end
       end
     end
 
@@ -191,7 +204,7 @@ module RailsWorktree
           raise Error, "Checkout changed during cleanup"
         elsif action == "archive"
           raise Error, "Checkout registration changed" unless same_checkout?(entry, checkout)
-        elsif same_checkout?(entry, checkout) || !missing?(@tree.git_path(Setup::MARKER))
+        elsif same_checkout?(entry, checkout) || !missing?(Setup.marker_path(@tree, @config))
           raise Error, "Cannot verify checkout replacement at #{path}"
         end
       end

@@ -2,7 +2,7 @@ require "test_helper"
 
 class GitWorktreeTest < Minitest::Test
   include RepositoryFixture
-  GitWorktree = RailsWorktree::GitWorktree
+  GitWorktree = Railtree::GitWorktree
 
   def test_main_checkout_and_git_free_copy_use_normal_defaults
     refute GitWorktree.new(@main).linked?
@@ -96,9 +96,24 @@ class GitWorktreeTest < Minitest::Test
   end
 
   def test_service_names_replace_underscores_for_hostnames
-    config = RailsWorktree::Config.new(@main, "name" => "code_tryout")
+    config = Railtree::Config.new(@main, "name" => "code_tryout")
     assert_equal "code-tryout", config.service_name(GitWorktree.new(@main))
     assert_equal "code_tryout_development", config.database("development")
+  end
+
+  def test_nested_rails_app_uses_checkout_identity_and_links_the_corresponding_main_app
+    main = File.join(@main, "apps/shop")
+    linked = File.join(@linked, "apps/shop")
+    FileUtils.mkdir_p([ File.join(main, "config"), linked ])
+    File.write(File.join(main, "config/master.key"), "shop key")
+    tree = GitWorktree.new(linked)
+    assert tree.linked?
+    assert_equal @linked, tree.root
+    assert_equal linked, tree.app_root
+    assert_equal GitWorktree.new(@linked).identity, tree.identity
+    assert tree.link_file("config/master.key")
+    assert_equal "shop key", File.read(File.join(linked, "config/master.key"))
+    refute File.exist?(File.join(@linked, "config/master.key"))
   end
 
   def test_git_path_is_specific_to_each_worktree

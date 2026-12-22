@@ -16,6 +16,65 @@ class SetupTest < Minitest::Test
     assert_equal [ @linked ], JSON.parse(File.read(registry)).keys
   end
 
+  def test_existing_dev_script_gets_a_stable_port_or_explicit_override
+    prepare(@linked, "portless" => false)
+    script(@linked, "dev", 'puts ENV.fetch("PORT")')
+    output, status = run_script(@linked, "worktree", "--skip-server", variables: { "PORT" => nil })
+    assert status.success?, output
+    port = output[/http:\/\/localhost:(\d+)/, 1]
+    assert_includes 10_000...30_000, port.to_i
+    assert_empty calls(@linked).grep(/portless/)
+    assert_equal port, run_script(@linked, "worktree", "--server", variables: { "PORT" => nil }).first.strip
+    assert_equal "4321", run_script(@linked, "worktree", "--server", variables: { "PORT" => "4321" }).first.strip
+  end
+
+  def test_reports_a_port_conflict
+    require "socket"
+    prepare(@linked, "portless" => false)
+    TCPServer.open("127.0.0.1", 0) do |server|
+      port = server.local_address.ip_port.to_s
+      output, status = run_script(@linked, "worktree", "--server", variables: { "PORT" => port })
+      refute status.success?
+      assert_includes output, "Port #{port} is unavailable"
+    end
+  end
+
+  def test_custom_commands_own_setup_and_server_arguments
+    prepare(@linked, "setup_command" => [ "bin/setup", "custom" ], "server_command" => [ "bin/hello", "two words" ], "portless" => false)
+    script(@linked, "hello", "p ARGV")
+    output, status = run_script(@linked, "worktree")
+    assert status.success?, output
+    assert_equal [ "setup custom" ], calls(@linked)
+    assert_includes output, '["two words"]'
+  end
+
+  def test_disabling_database_isolation_never_forwards_reset_or_runs_implicit_database_setup
+    prepare(@linked, "database" => false, "portless" => false)
+    output, status = run_script(@linked, "worktree", "--reset", "--skip-server")
+    refute status.success?, output
+    assert_includes output, "database: false"
+    assert_empty calls(@linked)
+    refute File.exist?(Railtree::GitWorktree.new(@linked).git_path("rails_worktree-setup"))
+
+    output, status = run_script(@linked, "worktree", "--skip-server")
+    assert status.success?, output
+    assert_empty calls(@linked)
+
+    prepare(@linked, "database" => false, "portless" => false, "setup_command" => ["bin/setup", "custom"])
+    output, status = run_script(@linked, "worktree", "--skip-server")
+    assert status.success?, output
+    assert_equal [ "setup custom" ], calls(@linked)
+  end
+
+  def test_missing_setup_and_dev_fall_back_to_rails
+    prepare(@linked, "portless" => false)
+    File.unlink(File.join(@linked, "bin/setup"))
+    File.unlink(File.join(@linked, "bin/dev"))
+    output, status = run_script(@linked, "worktree")
+    assert status.success?, output
+    assert_equal [ "rails db:prepare", "rails db:prepare", "rails server" ], calls(@linked)
+  end
+
   def test_cleanup_refuses_main_archive_non_development_and_extra_arguments
     prepare(@main)
     prepare(@linked)
@@ -46,12 +105,12 @@ class SetupTest < Minitest::Test
   end
 
   def test_linked_output_names_isolated_databases_and_notes
-    prepare(@linked, "databases" => %w[queue cable], "notes" => [ "Start jobs: bin/jobs" ])
+    prepare(@linked, "prune" => true, "databases" => %w[queue cable], "notes" => [ "Start jobs: bin/jobs" ])
 
     output, status = run_script(@linked, "worktree", "--skip-server")
 
     assert status.success?, output
-    identity = RailsWorktree::GitWorktree.new(@linked).identity
+    identity = Railtree::GitWorktree.new(@linked).identity
     assert_includes output, "Development database: app_#{identity}_development"
     assert_includes output, "Development queue database: app_#{identity}_development_queue"
     assert_includes output, "Development cable database: app_#{identity}_development_cable"
@@ -99,7 +158,7 @@ class SetupTest < Minitest::Test
 
   def test_failed_rails_setup_stops_before_seeding_test_preparation_and_server
     prepare(@linked, "seed" => true)
-    File.write(File.join(@linked, "bin/setup"), "#!#{RbConfig.ruby}\nwarn 'Setup failed'; exit 23\n")
+    File.write(File.join(@linked, "bin/setup"), "#!#{RbConfig.ruby}\nwarn 'Setup failed --skip-server'; exit 23\n")
 
     output, status = run_script(@linked, "worktree")
 
@@ -116,7 +175,7 @@ class SetupTest < Minitest::Test
 
     assert status.success?, output
     assert_includes calls(@linked), "rails db:prepare"
-    assert_equal "portless #{service_name(@linked)} ./bin/rails server", calls(@linked).last
+    assert_equal "portless #{service_name(@linked)} bin/dev", calls(@linked).last
   end
 
   def test_the_launcher_works_outside_the_checkout_and_forwards_arguments
@@ -158,6 +217,18 @@ class SetupTest < Minitest::Test
     refute File.exist?(File.join(@linked, "calls"))
   end
 
+  def test_agent_hook_recognizes_a_checkout_prepared_by_rails_worktree
+    prepare(@linked, "prune" => true)
+    tree = Railtree::GitWorktree.new(@linked)
+    FileUtils.touch(tree.git_path("rails_worktree-setup"))
+
+    output, status = run_script(@linked, "worktree", "--agent-hook")
+
+    assert status.success?, output
+    assert_empty output
+    refute File.exist?(File.join(@linked, "calls"))
+  end
+
   def test_a_manual_setup_satisfies_the_agent_hook
     prepare(@linked)
     output, status = run_script(@linked, "worktree", "--skip-server")
@@ -173,19 +244,20 @@ class SetupTest < Minitest::Test
   private
     def prepare(path, settings = {})
       %w[bin config].each { |directory| FileUtils.mkdir_p(File.join(path, directory)) }
-      File.write(File.join(path, "config/worktree.yml"), { "name" => "app" }.merge(settings).to_yaml)
+      File.write(File.join(path, "config/worktree.yml"), { "name" => "app", "portless" => true }.merge(settings).to_yaml)
       script(path, "worktree", <<~RUBY)
         $LOAD_PATH.unshift #{LIB.inspect}
-        require "rails_worktree/setup"
-        RailsWorktree::Setup.new(File.expand_path("..", __dir__)).run(ARGV)
+        require "railtree/setup"
+        Railtree::Setup.new(File.expand_path("..", __dir__)).run(ARGV)
       RUBY
       script(path, "dev", <<~RUBY)
         $LOAD_PATH.unshift #{LIB.inspect}
-        require "rails_worktree/server"
-        RailsWorktree::Server.run(File.expand_path("..", __dir__), ARGV)
+        require "railtree/server"
+        Railtree::Server.run(File.expand_path("..", __dir__), ARGV)
       RUBY
       %w[setup rails].each do |command|
         script(path, command, <<~RUBY)
+          # Accept --skip-server just like a generated Rails bin/setup.
           puts "setup output"
           File.open(ENV.fetch("STARTUP_CALLS"), "a") { |file| file.puts([File.basename($PROGRAM_NAME), *ARGV].join(" ")) }
         RUBY
@@ -230,6 +302,6 @@ class SetupTest < Minitest::Test
     end
 
     def service_name(path)
-      RailsWorktree::GitWorktree.new(path).service_name("app")
+      Railtree::GitWorktree.new(path).service_name("app")
     end
 end

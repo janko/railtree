@@ -1,0 +1,63 @@
+require "rails/railtie"
+
+module Railtree
+  class Railtie < Rails::Railtie
+    config.railtree = ActiveSupport::OrderedOptions.new
+    config.railtree.portless = nil
+    config.railtree.urls = true
+    config.railtree.mailer = true
+    config.railtree.session_store = true
+
+    config.before_initialize do |app|
+      options = app.config.railtree
+      app.config.x.worktree = Railtree.current
+
+      next unless Rails.env.development? && Rails.root.join(Config::FILE).file?
+      next unless options.urls && options.portless != false
+      next unless Railtree.current || Railtree.config.portless? || ENV.key?("PORT")
+
+      url_options = Railtree.url_options
+      if options.mailer && app.config.respond_to?(:action_mailer)
+        mailer = app.config.action_mailer
+        mailer.default_url_options = (mailer.default_url_options || {}).merge(url_options)
+      end
+      app.routes.default_url_options.merge!(url_options)
+      app.config.hosts << url_options.fetch(:host) unless app.config.hosts.empty?
+    end
+
+    initializer "railtree.session", after: :setup_default_session_store, before: :build_middleware_stack do |app|
+      config = app.config
+      next unless Rails.env.development? && Railtree.current && config.railtree.session_store
+      next if config.api_only || !config.session_store || !Rails.root.join(Config::FILE).file?
+
+      key = config.session_options[:key] || "_#{Railtree.config.name}_session"
+      config.session_options[:key] = Railtree.suffixed(key)
+    end
+
+    initializer "railtree.database_guard", before: "active_record.initialize_database" do |app|
+      if Railtree.current && defined?(ActiveRecord::Railtie) && Rails.root.join(Config::FILE).file? && Railtree.config.database?
+        require_relative "database_configuration"
+        app.config.extend(DatabaseConfiguration)
+      end
+    end
+
+    # Use the Rails processes already started by bin/setup and test preparation.
+    rake_tasks do
+      next unless ENV["RAILTREE_SETUP"]
+
+      task = (Rake.application.top_level_tasks & %w[db:prepare db:reset]).first
+      next unless task
+
+      Rake::Task.define_task("db:load_config") do
+        if Railtree.current && Railtree.config.prune? && ENV["RAILTREE_SETUP"] == Railtree.identity
+          require_relative "databases"
+          Databases.new(Railtree.identity).track_setup(Rake::Task[task])
+        end
+      end
+    end
+
+    generators do
+      require_relative "../generators/railtree/install_generator"
+    end
+  end
+end

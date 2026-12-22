@@ -17,15 +17,29 @@ class RailtieTest < Minitest::Test
     assert_nil result.fetch("worktree")
   end
 
+  def test_main_checkout_uses_explicit_port_unless_url_integration_is_disabled
+    File.write(File.join(@main, "config/worktree.yml"), "name: app\n")
+    result = boot(@main, "PORT" => "4100", "CUSTOM" => "1")
+    expected = { "host" => "localhost", "protocol" => "http", "port" => 4100 }
+    assert_equal expected.merge("script_name" => "/mail"), result.fetch("mailer_url_options")
+    assert_equal expected.merge("script_name" => "/app"), result.fetch("route_url_options")
+
+    [ { "PORT" => nil }, { "PORT" => "4100", "DISABLE_URLS" => "1" } ].each do |variables|
+      result = boot(@main, variables.merge("CUSTOM" => "1"))
+      assert_equal({ "script_name" => "/mail", "port" => 3000 }, result.fetch("mailer_url_options"))
+      assert_equal({ "script_name" => "/app" }, result.fetch("route_url_options"))
+    end
+  end
+
   def test_linked_development_isolates_databases_cookies_and_urls
-    identity = RailsWorktree::GitWorktree.new(@linked).identity
+    identity = Railtree::GitWorktree.new(@linked).identity
     result = boot(@linked, "PORTLESS_URL" => "https://review.example.test:8443")
 
     assert_equal({ "primary" => "app_#{identity}_development", "queue" => "app_#{identity}_development_queue" },
       result.fetch("development"))
     assert_equal "app_#{identity}_test", result.fetch("test")
     assert_equal "session_id_#{identity}", result.fetch("cookie")
-    assert_equal "_app_session_#{identity}", result.fetch("session_key")
+    assert_equal "_dummy_session_#{identity}", result.fetch("session_key")
     assert_equal identity, result.fetch("worktree")
     expected = { "host" => "review.example.test", "protocol" => "https", "port" => 8443 }
     assert_equal expected, result.fetch("mailer_url_options")
@@ -34,7 +48,7 @@ class RailtieTest < Minitest::Test
   end
 
   def test_test_environment_isolates_databases_without_renaming_cookies
-    identity = RailsWorktree::GitWorktree.new(@linked).identity
+    identity = Railtree::GitWorktree.new(@linked).identity
     result = boot(@linked, "RAILS_ENV" => "test")
 
     assert_equal "app_#{identity}_test", result.fetch("test")
@@ -42,7 +56,7 @@ class RailtieTest < Minitest::Test
   end
 
   def test_conflicting_database_urls_fail_without_printing_credentials
-    identity = RailsWorktree::GitWorktree.new(@linked).identity
+    identity = Railtree::GitWorktree.new(@linked).identity
     [ { "DATABASE_URL" => "sqlite3:shared?password=private-marker" },
       { "QUEUE_DATABASE_URL" => "sqlite3:shared?database_tasks=false" } ].each do |variables|
       output, status = boot_process(@linked, variables)
@@ -58,8 +72,23 @@ class RailtieTest < Minitest::Test
     output, status = boot_process(@main, {})
 
     assert status.success?, output
-    assert_includes output, "config/worktree.yml is missing"
+    refute_includes output, "config/worktree.yml is missing"
     assert_equal "dummy_test", JSON.parse(output.lines.last).fetch("test")
+  end
+
+  def test_preserves_store_options_and_url_defaults
+    result = boot(@linked, "CUSTOM" => "1")
+    assert_equal "ActionDispatch::Session::CacheStore", result.fetch("store")
+    assert_equal 3600, result.fetch("expiry")
+    assert_equal "_custom_#{result.fetch("worktree")}", result.fetch("session_key")
+    assert_equal "/mail", result.fetch("mailer_url_options").fetch("script_name")
+    assert_equal "/app", result.fetch("route_url_options").fetch("script_name")
+  end
+
+  def test_sessionless_apps
+    assert_nil boot(@linked, "DISABLE_SESSION" => "1").fetch("session_key")
+    result = boot(@linked, "API_ONLY" => "1")
+    refute_includes result.fetch("session_key").to_s, result.fetch("worktree")
   end
 
   def test_production_does_not_inspect_git
@@ -78,18 +107,18 @@ class RailtieTest < Minitest::Test
   private
     def write_app(path)
       FileUtils.mkdir_p(File.join(path, "config"))
-      File.write(File.join(path, "config/worktree.yml"), "name: app\n")
+      File.write(File.join(path, "config/worktree.yml"), "name: app\nportless: true\n")
       File.write(File.join(path, "config/database.yml"), <<~YAML)
         development:
           primary:
             adapter: sqlite3
-            database: <%= RailsWorktree.database("development") %>
+            database: <%= Railtree.database("development") %>
           queue:
             adapter: sqlite3
-            database: <%= RailsWorktree.database("development", "queue") %>
+            database: <%= Railtree.database("development", "queue") %>
         test:
           adapter: sqlite3
-          database: <%= RailsWorktree.database("test") %>
+          database: <%= Railtree.database("test") %>
         production:
           adapter: sqlite3
           database: app_production
@@ -110,22 +139,30 @@ class RailtieTest < Minitest::Test
         require "active_record/railtie"
         require "action_controller/railtie"
         require "action_mailer/railtie"
-        require "rails_worktree"
+        require "railtree"
 
         class Dummy < Rails::Application
           config.root = ARGV.fetch(0)
           config.load_defaults Rails::VERSION::STRING.to_f
           config.eager_load = false
           config.logger = Logger.new(nil)
-          config.x.authentication_cookie_name = RailsWorktree.suffixed(:session_id)
+          config.railtree.urls = false if ENV["DISABLE_URLS"]
+          config.api_only = true if ENV["API_ONLY"]
+          config.session_store :disabled if ENV["DISABLE_SESSION"]
+          if ENV["CUSTOM"]
+            config.session_store :cache_store, key: "_custom", expire_after: 3600
+            config.action_mailer.default_url_options = { script_name: "/mail", port: 3000 }
+            Rails.application.routes.default_url_options = { script_name: "/app" }
+          end
+          config.x.authentication_cookie_name = Railtree.suffixed(:session_id)
         end
         Rails.application.initialize!
         ActiveRecord::Base
         if ENV["TEST_CLEANUP"]
-          require "rails_worktree/databases"
+          require "railtree/databases"
           begin
-            RailsWorktree::Databases.new(RailsWorktree.identity).drop! { raise "unexpected drop" }
-          rescue RailsWorktree::Error => error
+            Railtree::Databases.new(Railtree.identity).drop! { raise "unexpected drop" }
+          rescue Railtree::Error => error
             puts error.message
           end
           raise "Loaded pg for SQLite" if defined?(PG)
@@ -136,7 +173,9 @@ class RailtieTest < Minitest::Test
           "development" => configurations.configs_for(env_name: "development").to_h { |c| [ c.name, c.database ] },
           "test" => configurations.configs_for(env_name: "test").first.database,
           "cookie" => Rails.application.config.x.authentication_cookie_name.to_s,
-          "session_key" => Rails.application.config.session_options[:key],
+          "store" => Rails.application.config.session_store.to_s,
+          "expiry" => Rails.application.config.session_options&.dig(:expire_after),
+          "session_key" => Rails.application.config.session_options&.dig(:key),
           "worktree" => Rails.application.config.x.worktree&.identity,
           "mailer_url_options" => ActionMailer::Base.default_url_options,
           "route_url_options" => Rails.application.routes.default_url_options,

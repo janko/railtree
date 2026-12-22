@@ -11,7 +11,7 @@ class PortlessTest < Minitest::Test
   end
 
   def test_an_injected_public_url_does_not_need_the_executable
-    output, status = portless_process('puts RailsWorktree::Portless.url("app")', "PORTLESS_URL" => "https://app.test:8443")
+    output, status = portless_process('puts Railtree::Portless.url("app")', "PORTLESS_URL" => "https://app.test:8443")
 
     assert status.success?, output
     assert_equal "https://app.test:8443", output.strip
@@ -23,7 +23,7 @@ class PortlessTest < Minitest::Test
       puts "https://review.app.test:8443"
     RUBY
 
-    output, status = portless_process('puts RailsWorktree::Portless.url("review.app")', "PORTLESS_URL" => "")
+    output, status = portless_process('puts Railtree::Portless.url("review.app")', "PORTLESS_URL" => "")
 
     assert status.success?, output
     assert_equal "https://review.app.test:8443", output.strip
@@ -33,7 +33,7 @@ class PortlessTest < Minitest::Test
   def test_failed_url_discovery_does_not_return_the_command_output_as_a_url
     executable 'puts "https://stale.localhost"; exit 23'
 
-    output, status = portless_process('puts RailsWorktree::Portless.url("app")')
+    output, status = portless_process('puts Railtree::Portless.url("app")')
 
     refute status.success?
     assert_includes output, "Could not resolve the Portless URL for app"
@@ -41,7 +41,7 @@ class PortlessTest < Minitest::Test
   end
 
   def test_a_missing_executable_explains_installation
-    [ 'RailsWorktree::Portless.url("app")', 'RailsWorktree::Portless.run("app", "./bin/rails", "server")' ].each do |source|
+    [ 'Railtree::Portless.url("app")', 'Railtree::Portless.run("app", "./bin/rails", "server")' ].each do |source|
       output, status = portless_process(source)
 
       refute status.success?
@@ -56,7 +56,7 @@ class PortlessTest < Minitest::Test
       exit 23
     RUBY
 
-    output, status = portless_process('RailsWorktree::Portless.run("review.app", "./bin/rails", "server", "--pid", "tmp/server pid")')
+    output, status = portless_process('Railtree::Portless.run("review.app", "./bin/rails", "server", "--pid", "tmp/server pid")')
 
     assert_equal 23, status.exitstatus, output
     assert_equal [ "review.app", "./bin/rails", "server", "--pid", "tmp/server pid" ], File.readlines(@arguments, chomp: true)
@@ -71,7 +71,7 @@ class PortlessTest < Minitest::Test
 
     def portless_process(source, variables = {})
       environment = { "PATH" => @directory, "PORTLESS_URL" => nil, "PORTLESS_TEST_ARGUMENTS" => @arguments }.merge(variables)
-      output = IO.popen([ environment, RbConfig.ruby, "-I", LIB, "-r", "rails_worktree", "-e", source ],
+      output = IO.popen([ environment, RbConfig.ruby, "-I", LIB, "-r", "railtree", "-e", source ],
         err: [ :child, :out ], &:read)
       [ output, $? ]
     end

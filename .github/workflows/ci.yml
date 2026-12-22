@@ -3,12 +3,19 @@ on: [push, pull_request]
 jobs:
   test:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        rails: ["8.0", "8.1"]
+    env:
+      RAILS_VERSION: "~> ${{ matrix.rails }}.0"
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y postgresql libpq-dev
+      - run: sudo apt-get update && sudo apt-get install -y postgresql libpq-dev mysql-server
       - uses: ruby/setup-ruby@v1
         with:
           ruby-version: "3.4"
           bundler-cache: true
+          cache-version: ${{ matrix.rails }}
       - run: git config --global user.email ci@example.invalid && git config --global user.name CI
       - run: bundle exec rake test

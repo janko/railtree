@@ -1,17 +1,36 @@
 require "test_helper"
-require "rails_worktree/setup"
-require "rails_worktree/registry"
+require "railtree/setup"
+require "railtree/registry"
 require_relative "support/postgresql"
 
 class PostgreSQLTest < Minitest::Test
   include RepositoryFixture
   include PostgreSQL
 
+  def test_custom_setup_with_pruning_requires_registration_from_this_run
+    settings = File.join(@linked, "config/worktree.yml")
+    original = File.read(settings)
+    marker = @tree.git_path(Railtree::Setup::MARKER)
+    untracked = original + "setup_command: [bin/rails, db:create, db:migrate]\n"
+    File.write(settings, untracked)
+    assert_failure(/did not register.*db:prepare/, @linked, "--skip-server")
+    refute File.exist?(marker)
+
+    File.write(settings, original + "setup_command: [bin/rails, db:prepare]\n")
+    run_ok(@linked, "--agent-hook")
+    assert File.exist?(marker)
+    assert_includes names, database("development")
+
+    File.write(settings, untracked)
+    assert_failure(/did not register.*db:prepare/, @linked, "--skip-server")
+    refute File.exist?(marker)
+  end
+
   def test_callbacks_load_each_targets_column_types_and_restore_the_callers
     second = "#{@linked}-uuid"
     register_linked
     git(@main, "worktree", "add", "--detach", second)
-    other = RailsWorktree::GitWorktree.new(second)
+    other = Railtree::GitWorktree.new(second)
     register_linked(other)
     create(database("development", nil), token: "main")
     create(database("development"), token: "integer")
@@ -25,10 +44,10 @@ class PostgreSQLTest < Minitest::Test
     remove_linked
     git(@main, "worktree", "remove", second)
     script = <<~'APP'
-      require "rails_worktree/databases"
+      require "railtree/databases"
       ids = [Resource.first.id]
-      Rails.application.config.rails_worktree.before_database_drop = -> { ids << Resource.first.id }
-      RailsWorktree::Databases.run("prune")
+      Rails.application.config.railtree.before_database_drop = -> { ids << Resource.first.id }
+      Railtree::Databases.run("prune")
       puts JSON.generate(ids << Resource.first.id)
     APP
     output = run_ok(@main, "runner", script, script: "bin/rails")
@@ -137,7 +156,7 @@ class PostgreSQLTest < Minitest::Test
 
   def test_archived_checkout_can_be_prepared_again_or_replaced_at_the_same_path
     run_ok(@linked, "--skip-server")
-    marker = @tree.git_path(RailsWorktree::Setup::MARKER)
+    marker = @tree.git_path(Railtree::Setup::MARKER)
     instance = @tree.git_path("#{@app}-instance")
     original = File.read(instance)
     run_ok(@linked, "archive")
@@ -223,11 +242,11 @@ class PostgreSQLTest < Minitest::Test
     assert_includes names, worker
 
     @admin.exec("ALTER DATABASE #{worker} OWNER TO rw_test")
-    FileUtils.touch(@tree.git_path(RailsWorktree::Setup::MARKER))
+    FileUtils.touch(@tree.git_path(Railtree::Setup::MARKER))
     run_ok(@linked, "archive", env:)
     assert_equal "archive\n", File.read(@events)
     assert_empty names & [ primary, worker ]
-    refute File.exist?(@tree.git_path(RailsWorktree::Setup::MARKER))
+    refute File.exist?(@tree.git_path(Railtree::Setup::MARKER))
     remove_linked
     run_ok(@main, "prune")
     assert_empty @registry.run("prune")
@@ -252,9 +271,9 @@ class PostgreSQLTest < Minitest::Test
   def test_unrelated_failure_warns_and_setup_continues_then_prune_retries
     other = "#{@linked}-other"
     git(@main, "worktree", "add", "--detach", other)
-    primary = database("development", RailsWorktree::GitWorktree.new(other))
+    primary = database("development", Railtree::GitWorktree.new(other))
     create(primary, token: "other")
-    register_linked(RailsWorktree::GitWorktree.new(other))
+    register_linked(Railtree::GitWorktree.new(other))
     git(@main, "worktree", "remove", other)
     output = run_ok(@linked, "--skip-server", env: { "CALLBACK" => "fail" })
     assert_includes output, "callback failed"
@@ -298,8 +317,8 @@ class PostgreSQLTest < Minitest::Test
     linked = File.join(@directory, "clone-worktree")
     git(@main, "clone", "--quiet", @main, clone)
     git(clone, "worktree", "add", "--detach", linked)
-    other = RailsWorktree::GitWorktree.new(linked)
-    RailsWorktree::Registry.new(other, config).run("prepare")
+    other = Railtree::GitWorktree.new(linked)
+    Railtree::Registry.new(other, config).run("prepare")
     foreign = database("development", other)
     create(foreign)
     create(database("development"))
@@ -329,16 +348,16 @@ class PostgreSQLTest < Minitest::Test
     register_linked
     remove_linked
     script = <<~'APP'
-      require "rails_worktree/databases"
+      require "railtree/databases"
       initial = ActiveRecord::Base.connection_db_config
-      Rails.application.config.rails_worktree.before_database_drop = -> {
+      Rails.application.config.railtree.before_database_drop = -> {
         raise "wrong target" unless Resource.pluck(:token) == ["orphan"]
         Resource.connection_pool.with_connection do |connection|
           connection.execute("CREATE DATABASE #{connection.current_database.sub(/_development$/, '_test')}")
         end
       }
       begin
-        RailsWorktree::Databases.run("prune")
+        Railtree::Databases.run("prune")
       rescue SystemExit => error
         raise if error.success?
       end

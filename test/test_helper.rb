@@ -4,7 +4,7 @@ require "fileutils"
 require "json"
 require "rbconfig"
 require "tmpdir"
-require "rails_worktree"
+require "railtree"
 require "yaml"
 
 LIB = File.expand_path("../lib", __dir__)
@@ -12,7 +12,7 @@ LIB = File.expand_path("../lib", __dir__)
 # Temporary main checkout with one linked worktree.
 module RepositoryFixture
   def setup
-    @directory = File.realpath(Dir.mktmpdir("rails-worktree-test"))
+    @directory = File.realpath(Dir.mktmpdir("railtree-test"))
     @main = File.join(@directory, "main")
     @linked = File.join(@directory, "feature worktree")
     FileUtils.mkdir_p(@main)

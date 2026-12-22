@@ -39,8 +39,8 @@ module PostgreSQL
       ENV["CI"] ? flunk(message) : skip(message)
     end
     @app = "rw_#{SecureRandom.hex(4)}"
-    @tree = RailsWorktree::GitWorktree.new(@linked)
-    @registry = RailsWorktree::Registry.new(RailsWorktree::GitWorktree.new(@main), config)
+    @tree = Railtree::GitWorktree.new(@linked)
+    @registry = Railtree::Registry.new(Railtree::GitWorktree.new(@main), config)
     @events = File.join(@directory, "events")
     @admin = connection("postgres")
     assert_equal File.realpath(File.join(@socket, "data")), File.realpath(@admin.exec("SHOW data_directory").getvalue(0, 0))
@@ -59,14 +59,14 @@ module PostgreSQL
   end
 
   def config
-    RailsWorktree::Config.new(@main, "name" => @app, "databases" => %w[queue cable])
+    Railtree::Config.new(@main, "name" => @app, "databases" => %w[queue cable])
   end
 
   # Tests that build databases directly also record their setup on this server.
   def register_linked(tree = @tree)
     @registry.run("prune")
     server = @admin.exec("SELECT system_identifier FROM pg_control_system()").getvalue(0, 0)
-    RailsWorktree::Registry.new(tree, config).record_setup(server, config.databases)
+    Railtree::Registry.new(tree, config).record_setup(server, config.databases)
   end
 
   def database(suffix, tree = @tree)
@@ -126,18 +126,18 @@ module PostgreSQL
       development:
         primary:
           <<: *default
-          database: <%= RailsWorktree.database("development") %>
+          database: <%= Railtree.database("development") %>
         queue:
           <<: *default
-          database: <%= RailsWorktree.database("development", "queue") %>
+          database: <%= Railtree.database("development", "queue") %>
           migrations_paths: db/queue_migrate
         cable:
           <<: *default
-          database: <%= RailsWorktree.database("development", "cable") %>
+          database: <%= Railtree.database("development", "cable") %>
           migrations_paths: db/cable_migrate
       test:
         <<: *default
-        database: <%= RailsWorktree.database("test") %>
+        database: <%= Railtree.database("test") %>
       production:
         <<: *default
         database: #{@app}_production
@@ -146,15 +146,15 @@ module PostgreSQL
       require "rails"
       require "active_record/railtie"
       require "action_controller/railtie"
-      require "rails_worktree"
+      require "railtree"
       class Dummy < Rails::Application
         config.root = File.expand_path("..", __dir__)
         config.load_defaults Rails::VERSION::STRING.to_f
         config.eager_load = false
         config.logger = Logger.new(nil)
-        config.rails_worktree.portless = false
+        config.railtree.portless = false
         if ENV["CALLBACK"]
-          config.rails_worktree.before_database_drop = -> {
+          config.railtree.before_database_drop = -> {
             File.open(ENV.fetch("EVENTS"), "a") { |io| io.puts Resource.pluck(:token) }
             raise "callback failed" if ENV["CALLBACK"] == "fail"
             Resource.update_all(token: "released")
@@ -177,11 +177,12 @@ module PostgreSQL
       require "rails/commands"
     RUBY
     File.write(File.join(path, "bin/worktree"), <<~RUBY)
-      require "rails_worktree/setup"
-      RailsWorktree::Setup.new(Dir.pwd).run(ARGV)
+      require "railtree/setup"
+      Railtree::Setup.new(Dir.pwd).run(ARGV)
     RUBY
     File.write(File.join(path, "bin/setup"), <<~RUBY)
       #!#{RbConfig.ruby}
+      abort unless ARGV.include?("--skip-server")
       File.open(ENV.fetch("EVENTS"), "a") { |io| io.puts "setup" }
       exec "bin/rails", "db:prepare"
     RUBY

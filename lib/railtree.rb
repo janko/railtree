@@ -1,17 +1,17 @@
 require "uri"
-require_relative "rails_worktree/version"
+require_relative "railtree/version"
 
-module RailsWorktree
+module Railtree
   class Error < StandardError; end
 
   ISOLATED_ENVIRONMENTS = %w[development test].freeze
 end
 
-require_relative "rails_worktree/git_worktree"
-require_relative "rails_worktree/portless"
-require_relative "rails_worktree/config"
+require_relative "railtree/git_worktree"
+require_relative "railtree/portless"
+require_relative "railtree/config"
 
-module RailsWorktree
+module Railtree
   class << self
     def config
       @config ||= if File.file?(Rails.root.join(Config::FILE))
@@ -19,7 +19,6 @@ module RailsWorktree
       else
         # Lets the app boot so the install generator can write the file.
         name = (Rails.application.class.module_parent_name || Rails.application.class.name).underscore
-        warn "rails_worktree: #{Config::FILE} is missing; using #{name.inspect}. Run bin/rails generate rails_worktree:install."
         Config.new(Rails.root.to_s, "name" => name)
       end
     end
@@ -53,7 +52,7 @@ module RailsWorktree
     end
 
     def app_url
-      @app_url ||= URI.parse(Portless.url(service_name))
+      @app_url ||= URI.parse(config.url(current || GitWorktree.new(Rails.root.to_s)))
     end
 
     def url_options
@@ -67,4 +66,4 @@ module RailsWorktree
   end
 end
 
-require_relative "rails_worktree/railtie" if defined?(Rails::Railtie)
+require_relative "railtree/railtie" if defined?(Rails::Railtie)

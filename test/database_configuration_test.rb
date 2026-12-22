@@ -1,0 +1,69 @@
+require "test_helper"
+require "active_record"
+require "railtree/database_configuration"
+
+class DatabaseConfigurationTest < Minitest::Test
+  include RepositoryFixture
+
+  def setup
+    super
+    @tree = Railtree::GitWorktree.new(@linked)
+    @identity = @tree.identity
+    @config = Railtree::Config.new(@linked, "name" => "shop")
+    @isolation = Railtree::DatabaseIsolation.new(@config, @tree)
+    @env = ENV.to_h.select { |key, _| key.end_with?("DATABASE_URL") }
+    @env.each_key { |key| ENV.delete(key) }
+  end
+
+  def teardown
+    ENV.update(@env)
+    super
+  end
+
+  def test_adapts_server_names_once_and_preserves_replicas_and_production
+    %w[postgresql mysql2 trilogy].each do |adapter|
+      base = { "adapter" => adapter, "database" => "shop_development", "pool" => 8 }
+      original = {
+        "development" => {
+          "primary" => base,
+          "reader" => base.merge("replica" => true),
+          "queue" => base.merge("database" => "jobs"),
+          "cache" => base.merge("database" => @config.database("development", "cache", identity: @identity))
+        },
+        "test" => base.merge("database" => "jobs"),
+        "production" => base.merge("database" => "shop_live")
+      }
+      isolated = @isolation.apply(original)
+      dev = isolated.fetch("development")
+      assert_equal "shop_#{@identity}_development", dev["primary"]["database"]
+      assert_equal dev["primary"]["database"], dev["reader"]["database"]
+      assert_equal 8, dev["primary"]["pool"]
+      assert_equal "jobs_#{@identity}_development", dev["queue"]["database"]
+      assert_equal "jobs_#{@identity}_test", isolated["test"]["database"]
+      assert_equal original["development"]["cache"], dev["cache"]
+      assert_equal original["production"], isolated["production"]
+      assert_equal "shop_development", base["database"]
+    end
+  end
+
+  def test_unmanaged_database_must_be_explicitly_shared
+    raw = { "test" => { "catalog" => { "adapter" => "postgresql", "database" => "external", "database_tasks" => false } } }
+    assert_raises(Railtree::Error) { @isolation.apply(raw) }
+    config = Railtree::Config.new(@linked, "name" => "shop", "external_databases" => ["catalog"])
+    assert_equal raw, Railtree::DatabaseIsolation.new(config, @tree).apply(raw)
+  end
+
+  def test_unsafe_or_ambiguous_database_configuration
+    [ { "url" => "postgresql://localhost/shared" },
+      { "adapter" => "postgresql", "database" => "x" * 60 },
+      { "adapter" => "other", "database" => "shared" },
+      { "adapter" => "sqlite3", "database" => "../shared.sqlite3" },
+      { "adapter" => "sqlite3", "database" => "file:/tmp/shared.db" } ].each do |db|
+      assert_raises(Railtree::Error) { @isolation.apply("test" => db) }
+    end
+    File.symlink(@main, File.join(@linked, "storage"))
+    assert_raises(Railtree::Error) do
+      @isolation.apply("test" => { "adapter" => "sqlite3", "database" => "storage/test.sqlite3" })
+    end
+  end
+end

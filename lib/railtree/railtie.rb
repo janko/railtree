@@ -3,40 +3,40 @@ require "rails/railtie"
 module Railtree
   class Railtie < Rails::Railtie
     config.railtree = ActiveSupport::OrderedOptions.new
-    config.railtree.portless = true
+    config.railtree.portless = nil
+    config.railtree.urls = true
+    config.railtree.mailer = true
     config.railtree.session_store = true
 
     config.before_initialize do |app|
       options = app.config.railtree
       app.config.x.worktree = Railtree.current
 
-      if Rails.env.development?
-        if Railtree.current && options.session_store
-          app.config.session_store :cookie_store, key: "_#{Railtree.config.name}_session_#{Railtree.identity}"
-        end
+      next unless Rails.env.development? && Rails.root.join(Config::FILE).file?
+      next unless options.urls && options.portless != false && (Railtree.current || Railtree.config.portless?)
 
-        if options.portless
-          url_options = Railtree.url_options
-          app.config.action_mailer.default_url_options = url_options if app.config.respond_to?(:action_mailer)
-          app.routes.default_url_options = url_options
-          app.config.hosts << url_options.fetch(:host)
-        end
+      url_options = Railtree.url_options
+      if options.mailer && app.config.respond_to?(:action_mailer)
+        mailer = app.config.action_mailer
+        mailer.default_url_options = (mailer.default_url_options || {}).merge(url_options)
       end
+      app.routes.default_url_options.merge!(url_options)
+      app.config.hosts << url_options.fetch(:host) unless app.config.hosts.empty?
+    end
+
+    initializer "railtree.session", after: :setup_default_session_store, before: :build_middleware_stack do |app|
+      config = app.config
+      next unless Rails.env.development? && Railtree.current && config.railtree.session_store
+      next if config.api_only || !config.session_store || !Rails.root.join(Config::FILE).file?
+
+      key = config.session_options[:key] || "_#{Railtree.config.name}_session"
+      config.session_options[:key] = Railtree.suffixed(key)
     end
 
     initializer "railtree.database_guard", before: "active_record.initialize_database" do |app|
-      if Railtree.current
-        ActiveSupport.on_load(:active_record) do
-          configurations = ActiveRecord::DatabaseConfigurations.new(app.config.database_configuration)
-          configurations.configs_for(include_hidden: true).each do |database|
-            next unless ISOLATED_ENVIRONMENTS.include?(database.env_name)
-
-            expected = Railtree.database(database.env_name, database.name)
-            unless database.database == expected
-              raise ArgumentError, "Worktree database must be #{expected}. Remove database names from connection URLs, or unset the variables."
-            end
-          end
-        end
+      if Railtree.current && defined?(ActiveRecord::Railtie) && Rails.root.join(Config::FILE).file? && Railtree.config.database?
+        require_relative "database_configuration"
+        app.config.extend(DatabaseConfiguration)
       end
     end
 

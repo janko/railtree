@@ -191,7 +191,7 @@ module Railtree
           raise Error, "Checkout changed during cleanup"
         elsif action == "archive"
           raise Error, "Checkout registration changed" unless same_checkout?(entry, checkout)
-        elsif same_checkout?(entry, checkout) || !missing?(@tree.git_path(Setup::MARKER))
+        elsif same_checkout?(entry, checkout) || !missing?(Setup.marker_path(@tree, @config))
           raise Error, "Cannot verify checkout replacement at #{path}"
         end
       end

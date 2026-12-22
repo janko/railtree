@@ -1,11 +1,15 @@
 require "digest"
+require "fileutils"
+require "pathname"
 
 module Railtree
   class GitWorktree
-    attr_reader :root
+    attr_reader :root, :app_root
 
     def initialize(root)
-      @root = File.realpath(root)
+      @app_root = File.realpath(root)
+      checkout = Pathname.new(@app_root).ascend.find { |dir| dir.join(".git").exist? }
+      @root = checkout ? checkout.to_s : @app_root
     end
 
     def linked?
@@ -43,15 +47,16 @@ module Railtree
     def link_file(relative_path)
       return false unless linked?
 
-      destination = File.join(root, relative_path)
+      destination = File.join(app_root, relative_path)
       return false if File.exist?(destination) || File.symlink?(destination)
 
       main = inventory.first
       return false if main.include?("bare")
 
-      source = File.join(main.first.delete_prefix("worktree "), relative_path)
+      source = File.join(main.first.delete_prefix("worktree "), app_root.delete_prefix(root), relative_path)
       return false unless File.file?(source)
 
+      FileUtils.mkdir_p(File.dirname(destination))
       File.symlink(source, destination)
       true
     end

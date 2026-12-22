@@ -7,7 +7,7 @@ module Railtree
     FILE = "config/worktree.yml"
     MASTER_KEY = "config/master.key"
 
-    attr_reader :root, :name, :databases, :link_files, :notes
+    attr_reader :root, :name, :databases, :link_files, :notes, :external_databases, :setup_command, :server_command
 
     def self.load(root)
       path = File.join(root, FILE)
@@ -22,10 +22,21 @@ module Railtree
       raise Error, "#{FILE} name must contain only lowercase letters, digits, and underscores" unless @name.match?(/\A[a-z][a-z0-9_]*\z/)
 
       @databases = Array(settings.fetch("databases", []))
+      @external_databases = Array(settings.fetch("external_databases", []))
+      @database = settings.fetch("database", true)
+      @portless = settings.fetch("portless", false)
+      @setup_command = settings["setup_command"]
+      @server_command = settings["server_command"]
+      [ @setup_command, @server_command ].compact.each do |command|
+        unless command.is_a?(Array) && command.any? && command.all?(String)
+          raise Error, "Use an array of command arguments for setup_command and server_command."
+        end
+      end
       @link_files = Array(settings.fetch("link_files", [ MASTER_KEY ]))
       @require_master_key = settings.fetch("require_master_key", false)
       @seed = settings.fetch("seed", false)
       @prune = settings["prune"] == true
+      raise Error, "Pruning requires Railtree database isolation" if @prune && !@database
       @notes = Array(settings.fetch("notes", []))
     end
 
@@ -37,6 +48,19 @@ module Railtree
     def require_master_key? = @require_master_key
     def seed? = @seed
     def prune? = @prune
+    def database? = @database
+    def portless? = @portless
+
+    def port(worktree)
+      default = worktree.linked? ? 10_000 + GitWorktree.identity_for(worktree.app_root)[-8, 8].to_i(16) % 20_000 : 3000
+      port = Integer(ENV.fetch("PORT", default).to_s, 10, exception: false)
+      raise Error, "PORT must be between 1 and 65535" unless (1..65535).cover?(port)
+      port
+    end
+
+    def url(worktree)
+      portless? ? Portless.url(service_name(worktree)) : "http://localhost:#{port(worktree)}"
+    end
 
     # Database name for an environment and role, isolated by worktree identity when given one.
     def database(environment, role = nil, identity: nil)

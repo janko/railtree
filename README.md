@@ -2,74 +2,122 @@
 
 Run multiple copies of your Rails app side by side, each with its own databases, cookies, and URL.
 
-Railtree sets up Git worktrees automatically when Orca, Claude Code, or Codex creates them.
-You can also run `bin/worktree` in any linked checkout. It links files such as `config/master.key`,
-runs `bin/setup`, prepares the test database, and starts Rails through [Portless](https://portless.sh).
+Railtree uses the Git checkout path to identify a worktree. Switching branches keeps the same
+database and port. The main checkout keeps its existing database names. Production never inspects Git.
 
-| Resource | Main checkout | Linked worktree |
-| --- | --- | --- |
-| Development database | `myapp_development` | `myapp_feature_a1b2c3d4_development` |
-| Test database | `myapp_test` | `myapp_feature_a1b2c3d4_test` |
-| Development hostname | `myapp.localhost` | `feature-a1b2c3d4.myapp.localhost` |
+## Quick start
 
-Each worktree's identity comes from its real path, so switching branches keeps the same databases.
-Railtree checks database names at boot and isolates the development session cookie. It also sets
-development hosts, mailer URLs, and route URL defaults. Portless determines the scheme and port.
-
-Production is unaffected and never inspects Git.
-
-## Installation
-
-Railtree requires Ruby 3.3+, Rails 8.0+, and Git. For local development, install Node.js 24+
-and run `npm install -g portless@0.15.11`.
-
-Add Railtree to your Gemfile outside any environment group.
+Railtree requires Ruby 3.3+, Rails 8.0+, and Git. Add it to your Gemfile outside any environment group.
 
 ```ruby
-# Gemfile
 gem "railtree"
 ```
 
-```bash
+```sh
 bundle install
-bin/rails generate railtree:install --app-name myapp
+bin/rails generate railtree:install
 ```
 
-The generator writes:
+The installer adds `config/worktree.yml` and an executable `bin/worktree`. It leaves existing
+files in place, including `bin/dev`, `bin/setup`, and `config/database.yml`. Commit the Gemfile,
+lockfile, and generated files so they're available in new worktrees.
 
-| File | Purpose |
+```sh
+git worktree add -b feature ../myapp-feature
+cd ../myapp-feature
+bin/worktree
+```
+
+Railtree prepares the checkout, prints its URL, and starts your existing `bin/dev` or falls back
+to `bin/rails server`. The default uses localhost and a stable port between 10000 and 29999 for
+each linked app. The main checkout defaults to 3000. Override a collision with
+`PORT=4100 bin/worktree`. Your launcher needs to honor `PORT`. Run `bin/worktree --server`
+to start again without setup.
+
+For a monorepo, install and run Railtree in each Rails app directory. Use a distinct
+`--app-name` per app. Linked files come from the same subdirectory in the main checkout.
+
+## Database isolation
+
+Linked worktrees apply these rules in development and test during Rails boot and database tasks.
+No edits to a standard Rails database configuration are required.
+
+| Configuration | Behavior |
 | --- | --- |
-| `config/worktree.yml` | App name and setup options |
-| `bin/worktree` | Setup script |
-| `bin/dev` | Starts Rails through Portless |
-| `orca.yaml` | Orca runs `bin/worktree --skip-server` and waits for it before starting the agent |
-| `.codex/environments/environment.toml` | Codex runs `bin/worktree --skip-server` when it creates a worktree |
-| `.claude/settings.json` | A `SessionStart` hook runs `bin/worktree --agent-hook` |
-| `.worktreeinclude` | Claude Code copies `config/master.key` into its worktrees |
+| SQLite | Keeps local paths such as `storage/development.sqlite3` and in-memory databases. Rejects files outside this checkout. |
+| PostgreSQL, MySQL (mysql2 or Trilogy) | Adds the worktree identity to each database name. For example, `myapp_development` becomes `myapp_feature_a1b2c3d4_development`. |
+| Multiple databases | Isolates each managed database. Replicas naming the same database follow their writer. |
+| External database | To share an unmanaged connection, set `database_tasks: false` on it and list its role under `external_databases`. The app can still write to it. |
+| No Active Record | The generator sets `database: false` and Railtree skips its database tasks. |
 
-Use the helpers in `config/database.yml` for development and test. Keep your existing adapter
-settings and include only the roles your app uses.
+Specify an adapter and database in each development and test configuration. Connection URLs
+can supply credentials and hosts. A URL that changes the target name or adapter stops boot.
+URL-only configurations need explicit database settings. If you handle isolation yourself,
+set `database: false` and supply your own setup command.
 
-```yaml
-development:
-  primary:
-    <<: *default
-    database: <%= Railtree.database("development") %>
-  queue:
-    <<: *default
-    database: <%= Railtree.database("development", "queue") %>
-    migrations_paths: db/queue_migrate
-test:
-  <<: *default
-  database: <%= Railtree.database("test") %>
-```
+Existing `Railtree.database("development")` and `Railtree.database("development", "queue")`
+helpers continue to return conventional names. Use the actual Active Record connection
+configuration to inspect custom database names. PostgreSQL cleanup has stricter requirements below.
 
-Remove `config.action_mailer.default_url_options` from `config/environments/development.rb`.
-If you use Rails authentication cookies, isolate them too:
+## Sessions and URLs
+
+Railtree suffixes the configured session key in linked development checkouts. It preserves the
+session store and cookie options and skips API-only apps and disabled sessions. Use
+`Railtree.suffixed(:session_id)` for your own authentication cookies. Use `Railtree.identity`
+to namespace external resources such as Redis keys or job queues. Railtree leaves those
+resources to the application.
+
+The Railtie merges the local host, port, and protocol into route and mailer URL defaults.
+Disable individual integrations in your Rails configuration as needed.
 
 ```ruby
-config.x.authentication_cookie_name = Railtree.suffixed(:session_id)
+config.railtree.urls = false          # Keep existing route, host and mailer settings
+config.railtree.mailer = false        # Keep only the mailer settings
+config.railtree.session_store = false # Keep the session key unchanged
 ```
+
+Other helpers include `Railtree.current` (the linked worktree or nil), `Railtree.app_url`
+(a URI), and `Railtree.url_options`.
+
+## Optional integrations
+
+Choose flags on the first install. For example, run
+`bin/rails generate railtree:install --portless --codex`. Rerunning preserves existing files.
+Set options in an existing `config/worktree.yml` directly.
+
+| Flag | Effect |
+| --- | --- |
+| `--portless` | Sets `portless: true` for named URLs through [Portless](https://portless.sh). Requires Node.js 24+ and `npm install -g portless@0.15.11`. |
+| `--orca` | Adds `orca.yaml` with a setup hook and, with `--prune`, an archive hook. |
+| `--codex` | Adds a setup command to a new `.codex/environments/environment.toml`. |
+| `--claude` | Adds a session hook to `.claude/settings.json`, creates `.worktreeinclude` if missing, and updates an existing `.gitignore`. |
+| `--prune` | Enables verified local PostgreSQL cleanup. |
+
+The generated integrations assume the agent runs from the app directory. For repository-level
+hooks in a monorepo, call the relevant app's `bin/worktree` from its directory.
+
+## Configuration
+
+Railtree links missing files from the main checkout, runs `bin/setup --skip-server` if the script
+advertises that flag, and otherwise runs `bin/rails db:prepare` for database-backed apps.
+It prepares test databases separately in linked development checkouts.
+
+```yaml
+# config/worktree.yml
+name: myapp
+link_files: [config/master.key]
+require_master_key: false
+seed: false
+notes: ["Start jobs in another terminal with bin/jobs"]
+# Optional overrides
+# setup_command: [bin/prepare-worktree]
+# server_command: [bin/foreman, start, -f, Procfile.dev]
+```
+
+Use argument arrays for custom commands. A setup override owns all preparation, including
+development and test databases and any seeding. It must exit successfully before the server
+starts. Implement resets in your script when using a custom setup command. For Docker or
+a process manager, forward `PORT` to the web process and expose the same port locally.
 
 ## Migrating from `rails_worktree`
 
@@ -82,38 +130,18 @@ to rerun the generator or reset any databases.
    including database configuration, initializers, and tests.
 3. Change `config.rails_worktree` to `config.railtree`, including any `before_database_drop` callback.
    Leave `config.x.worktree` and existing agent hooks in place.
-4. Restart any running Rails processes. Run `bin/worktree --skip-server` in a linked checkout
+4. To keep Portless, set `portless: true` and `server_command: [bin/rails, server]` in
+   `config/worktree.yml` so the old `bin/dev` wrapper does not launch a second proxy.
+5. Restart any running Rails processes. Run `bin/worktree --skip-server` in a linked checkout
    to verify the database names and URL.
 
 Railtree reuses existing setup markers, instance IDs, and PostgreSQL registrations.
 
-## Configuration
-
-```yaml
-# config/worktree.yml
-name: myapp                  # database prefix and Portless service name
-databases: [queue, cable]    # extra development databases for setup output and cleanup
-prune: false                 # automatically clean up registered PostgreSQL worktrees
-link_files: [config/master.key]
-require_master_key: false    # fail setup when no key is linked or set in RAILS_MASTER_KEY
-seed: false                  # run db:seed after setup (skipped with --reset)
-notes: ["Start jobs in another terminal: bin/jobs"]
-```
-
-Railtie options:
-
-```ruby
-config.railtree.portless = false       # keep your own development URL settings
-config.railtree.session_store = false  # keep your own session store
-```
-
-Other helpers: `Railtree.current` (the linked `GitWorktree` or nil), `Railtree.identity`,
-`Railtree.app_url` (a `URI`), `Railtree.url_options`.
-
 ## bin/worktree
 
 ```
-bin/worktree                 set up, then start bin/dev
+bin/worktree                 set up, then start the server
+bin/worktree --server        start the server without setup
 bin/worktree --skip-server   set up only
 bin/worktree --reset         rebuild development and test databases
 bin/worktree --agent-hook    set up a linked worktree once; no-op elsewhere
@@ -121,7 +149,7 @@ bin/worktree prune           remove registered orphan databases from this clone
 bin/worktree archive         remove this linked checkout's databases before removal
 ```
 
-`--agent-hook` sends progress to stderr and a summary (databases, URL) to stdout, which Claude
+`--agent-hook` sends progress to stderr and a summary (identity, URL) to stdout, which Claude
 Code adds to the session context. A marker in the worktree's Git directory records a successful
 setup, so worktrees already set up by Orca, Codex, or by hand are not set up again.
 
@@ -144,7 +172,10 @@ bin/rails generate railtree:install --app-name myapp --prune
 
 The app must use the PostgreSQL adapter with its own `pg` gem. SQLite apps can continue
 using the normal setup and isolation features without installing `pg`. Leave pruning off
-for SQLite and other adapters.
+for SQLite and other adapters. Pruning requires the conventional `Railtree.database`
+names for the development primary, additional development roles, and a single test database.
+List every additional development role in `databases` before setup. For custom database
+names, replicas, or external databases, leave pruning disabled.
 
 ### Upgrading an existing app
 
@@ -270,9 +301,8 @@ RAILS_ENV=test bin/rails db:drop
 
 ## Development
 
-Install the PostgreSQL server tools, including `pg_config`, to run integration tests.
-The suite starts a disposable socket-only cluster under a temporary directory, with
-separate test credentials. No existing application server or database is needed.
+Install the PostgreSQL tools (including `pg_config`) and MySQL server (`mysqld`) for
+integration tests. The suite starts disposable socket-only servers in temporary directories. No existing application server or database is needed.
 Integration tests skip locally when the tools are missing and are required in CI.
 
 ```bash

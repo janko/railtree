@@ -1,5 +1,5 @@
 require "fileutils"
-require_relative "../railtree"
+require_relative "server"
 
 module Railtree
   # Prepares a checkout for development (bin/worktree). Orca, Codex, and Claude Code run it when
@@ -12,6 +12,10 @@ module Railtree
   class Setup
     # Keep the marker shared with checkouts prepared before the Railtree rename.
     MARKER = "rails_worktree-setup"
+
+    def self.marker_path(worktree, config)
+      worktree.git_path(worktree.root == worktree.app_root ? MARKER : "#{config.name}-#{MARKER}")
+    end
 
     attr_reader :root, :config, :worktree, :environment
 
@@ -34,6 +38,7 @@ module Railtree
       Dir.chdir(root) do
         @config = Config.load(root)
         @worktree = GitWorktree.new(root)
+        return start_server if arguments == ["--server"] && !agent_hook
         raise Error, "Only a linked worktree can be archived" if action == "archive" && !worktree.linked?
         return if agent_hook && !needs_agent_setup?
 
@@ -45,7 +50,7 @@ module Railtree
           link_files if development?
           if action
             cleanup(action)
-            FileUtils.rm_f(worktree.git_path(MARKER)) if action == "archive"
+            FileUtils.rm_f(marker_path) if action == "archive"
             return
           end
           prepare(reset:)
@@ -55,7 +60,7 @@ module Railtree
         unless skip_server
           puts "\n== Starting development server =="
           $stdout.flush
-          exec "bin/dev"
+          start_server
         end
       ensure
         $stdout = STDOUT
@@ -73,8 +78,18 @@ module Railtree
         development? && worktree.linked?
       end
 
+      def marker_path
+        self.class.marker_path(worktree, config)
+      end
+
+      def start_server
+        command = config.server_command
+        command ||= File.executable?("bin/dev") ? [ "bin/dev" ] : [ "bin/rails", "server" ]
+        Server.start(config, worktree, command)
+      end
+
       def needs_agent_setup?
-        linked_development? && !File.exist?(worktree.git_path(MARKER))
+        linked_development? && !File.exist?(marker_path)
       end
 
       # Do not hold the shared registry lock during migrations or seeding.
@@ -107,7 +122,8 @@ module Railtree
       end
 
       def prepare(reset:)
-        @app_url = Portless.url(config.service_name(worktree)) if development?
+        raise Error, "Configure reset in your custom setup command" if reset && config.setup_command
+        @app_url = config.url(worktree) if development?
         cleanup("prepare") if config.prune? && linked_development?
 
         # Child processes inherit file descriptors, so send their output where ours goes.
@@ -117,11 +133,22 @@ module Railtree
         if config.prune? && linked_development?
           setup_environment["RAILTREE_SETUP"] = test_environment["RAILTREE_SETUP"] = worktree.identity
         end
-        command(setup_environment, "bin/setup", "--skip-server", *("--reset" if reset), out:)
-        command("bin/rails", "db:seed", out:) if config.seed? && !reset
-        command(test_environment, "bin/rails", reset ? "db:reset" : "db:prepare", out:) if linked_development?
+        if config.setup_command
+          setup_environment.delete("SKIP_TEST_DATABASE")
+          command(setup_environment, *config.setup_command, out:)
+        else
+          task = reset ? "db:reset" : "db:prepare"
+          if File.executable?("bin/setup") && File.read("bin/setup").include?("--skip-server")
+            command(setup_environment, "bin/setup", "--skip-server", *("--reset" if reset), out:)
+          else
+            warn "Skipping bin/setup without --skip-server support. Set setup_command to customize setup." if File.exist?("bin/setup")
+            command(setup_environment, "bin/rails", task, out:) if config.database?
+          end
+          command("bin/rails", "db:seed", out:) if config.database? && config.seed? && !reset
+          command(test_environment, "bin/rails", task, out:) if config.database? && linked_development?
+        end
 
-        FileUtils.touch(worktree.git_path(MARKER)) if linked_development?
+        FileUtils.touch(marker_path) if linked_development?
       end
 
       def link_files
@@ -147,13 +174,16 @@ module Railtree
 
         identity = worktree.identity if worktree.linked?
         io.puts
-        io.puts "Development database: #{config.database("development", identity:)}"
-        config.databases.each do |role|
-          io.puts "Development #{role} database: #{config.database("development", role, identity:)}"
+        io.puts "Worktree: #{identity}" if identity
+        if config.prune? && identity
+          io.puts "Development database: #{config.database("development", identity:)}"
+          config.databases.each do |role|
+            io.puts "Development #{role} database: #{config.database("development", role, identity:)}"
+          end
+          io.puts "Test database: #{config.database("test", identity:)}"
         end
-        io.puts "Test database: #{config.database("test", identity:)}"
         io.puts "App URL: #{@app_url}"
-        io.puts "Start Rails: bin/dev"
+        io.puts "Start Rails: bin/worktree --server"
         config.notes.each { |note| io.puts note }
       end
   end

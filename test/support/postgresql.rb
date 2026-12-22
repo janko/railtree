@@ -182,6 +182,7 @@ module PostgreSQL
     RUBY
     File.write(File.join(path, "bin/setup"), <<~RUBY)
       #!#{RbConfig.ruby}
+      abort unless ARGV.include?("--skip-server")
       File.open(ENV.fetch("EVENTS"), "a") { |io| io.puts "setup" }
       exec "bin/rails", "db:prepare"
     RUBY

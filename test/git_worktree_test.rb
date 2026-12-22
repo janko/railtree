@@ -101,6 +101,21 @@ class GitWorktreeTest < Minitest::Test
     assert_equal "code_tryout_development", config.database("development")
   end
 
+  def test_nested_rails_app_uses_checkout_identity_and_links_the_corresponding_main_app
+    main = File.join(@main, "apps/shop")
+    linked = File.join(@linked, "apps/shop")
+    FileUtils.mkdir_p([ File.join(main, "config"), linked ])
+    File.write(File.join(main, "config/master.key"), "shop key")
+    tree = GitWorktree.new(linked)
+    assert tree.linked?
+    assert_equal @linked, tree.root
+    assert_equal linked, tree.app_root
+    assert_equal GitWorktree.new(@linked).identity, tree.identity
+    assert tree.link_file("config/master.key")
+    assert_equal "shop key", File.read(File.join(linked, "config/master.key"))
+    refute File.exist?(File.join(@linked, "config/master.key"))
+  end
+
   def test_git_path_is_specific_to_each_worktree
     refute_equal GitWorktree.new(@main).git_path("marker"), GitWorktree.new(@linked).git_path("marker")
     assert File.absolute_path?(GitWorktree.new(@linked).git_path("marker"))

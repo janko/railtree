@@ -19,7 +19,6 @@ module Railtree
       else
         # Lets the app boot so the install generator can write the file.
         name = (Rails.application.class.module_parent_name || Rails.application.class.name).underscore
-        warn "railtree: #{Config::FILE} is missing; using #{name.inspect}. Run bin/rails generate railtree:install."
         Config.new(Rails.root.to_s, "name" => name)
       end
     end
@@ -53,7 +52,7 @@ module Railtree
     end
 
     def app_url
-      @app_url ||= URI.parse(Portless.url(service_name))
+      @app_url ||= URI.parse(config.url(current || GitWorktree.new(Rails.root.to_s)))
     end
 
     def url_options

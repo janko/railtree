@@ -1,0 +1,100 @@
+require "active_record/database_configurations"
+
+module Railtree
+  # Extend only this application's configuration in a linked checkout. Rails
+  # reads it for both normal boot and database tasks. Leave the YAML untouched.
+  module DatabaseConfiguration
+    def database_configuration
+      Railtree::DatabaseIsolation.new(Railtree.config, Railtree.current).apply(super)
+    end
+  end
+
+  class DatabaseIsolation
+    def initialize(config, tree)
+      @config = config
+      @tree = tree
+    end
+
+    def apply(raw)
+      settings = raw.deep_dup
+      expected = {}
+      ISOLATED_ENVIRONMENTS.each do |env|
+        next unless settings.key?(env)
+        section = settings[env]
+        roles = section.is_a?(Hash) && section.values.all?(Hash) ? section : { "primary" => section }
+        roles.each do |role, db|
+          unless db.is_a?(Hash) && db["database"].is_a?(String) && !db["database"].empty?
+            raise Error, "Set an explicit database in database.yml for #{env}.#{role}. Use connection URLs without database names."
+          end
+          db["database"] = isolated_name(db, env, role)
+          expected[[env, role]] = db
+        end
+      end
+
+      # Rails merges DATABASE_URL and named URLs after reading database.yml.
+      # Check the same resolved values, including replicas and hidden roles.
+      resolved = ActiveRecord::DatabaseConfigurations.new(settings)
+      resolved.configs_for(include_hidden: true).each do |db|
+        next unless ISOLATED_ENVIRONMENTS.include?(db.env_name)
+        target = expected[[db.env_name, db.name]]
+        unless target && target["database"] == db.database && target["adapter"] == db.adapter
+          raise Error, "Worktree database must be #{target&.fetch("database") || 'explicitly configured'} for #{db.env_name}.#{db.name}. Check connection URLs."
+        end
+        if target["database_tasks"] == false && db.database_tasks?
+          raise Error, "Connection URL enables database tasks for unmanaged #{db.env_name}.#{db.name}."
+        end
+      end
+      settings
+    end
+
+    private
+      def isolated_name(db, env, role)
+        name = db.fetch("database")
+        if @config.prune? && db["adapter"] != "postgresql"
+          raise Error, "Worktree cleanup supports PostgreSQL only. Disable prune in config/worktree.yml."
+        end
+        if db["database_tasks"] == false && !db["replica"]
+          return name if @config.external_databases.include?(role)
+          raise Error, "Confirm unmanaged #{env}.#{role} in external_databases before sharing it across worktrees."
+        end
+
+        case db["adapter"]
+        when "sqlite3"
+          sqlite_path(name)
+        when "postgresql", "mysql2", "trilogy"
+          identity = @tree.identity
+          standard = @config.database(env, identity:)
+          # A replica typically names its writer's database. Give both the same
+          # target even though the replica has a different configuration name.
+          prefix = @config.database(env)
+          isolated = if name == standard || name.start_with?("#{standard}_")
+            name
+          elsif name == prefix || name.start_with?("#{prefix}_")
+            name.sub(prefix, standard)
+          else
+            "#{name}_#{identity}_#{env}"
+          end
+          limit = db["adapter"] == "postgresql" ? 63 : 64
+          if isolated.bytesize > limit
+            raise Error, "Worktree database name for #{env}.#{role} exceeds #{limit} bytes. Shorten the base name."
+          end
+          isolated
+        else
+          raise Error, "Unsupported adapter for #{env}.#{role}. Set database: false in config/worktree.yml to manage isolation yourself."
+        end
+      end
+
+      def sqlite_path(name)
+        return name if name == ":memory:"
+        path = File.expand_path(name, @tree.app_root)
+        parent = path
+        parent = File.dirname(parent) until File.exist?(parent) || File.symlink?(parent)
+        real = File.realpath(parent)
+        if name.start_with?("file:") || !path.start_with?("#{@tree.root}/") ||
+            !(real == @tree.root || real.start_with?("#{@tree.root}/"))
+          raise Error, "SQLite databases must be inside this worktree. Use a checkout-local path in database.yml."
+        end
+        name
+      end
+  end
+end

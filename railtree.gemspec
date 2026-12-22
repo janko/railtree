@@ -6,12 +6,13 @@ Gem::Specification.new do |spec|
   spec.authors = [ "Justin Ko" ]
   spec.summary = "Run the same Rails app in parallel Git worktrees"
   spec.description = "Railtree gives each Git worktree its own databases, session cookies, and local URL. It automates setup for Orca, Claude Code, and Codex."
-  spec.homepage = "https://github.com/justinko/railtree"
+  spec.homepage = "https://www.justinko.dev/railtree/"
   spec.license = "MIT"
   spec.required_ruby_version = ">= 3.3"
-  spec.metadata["source_code_uri"] = spec.homepage
-  spec.metadata["changelog_uri"] = "#{spec.homepage}/blob/main/CHANGELOG.md"
-  spec.metadata["bug_tracker_uri"] = "#{spec.homepage}/issues"
+  repository = "https://github.com/justinko/railtree"
+  spec.metadata["source_code_uri"] = repository
+  spec.metadata["changelog_uri"] = "#{repository}/blob/main/CHANGELOG.md"
+  spec.metadata["bug_tracker_uri"] = "#{repository}/issues"
 
   spec.files = Dir["lib/**/*", "README.md", "LICENSE", "CHANGELOG.md"].select { |path| File.file?(path) }
   spec.require_paths = [ "lib" ]

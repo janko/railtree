@@ -54,7 +54,7 @@ class SetupTest < Minitest::Test
     refute status.success?, output
     assert_includes output, "database: false"
     assert_empty calls(@linked)
-    refute File.exist?(Railtree::GitWorktree.new(@linked).git_path("rails_worktree-setup"))
+    refute File.exist?(Railtree::GitWorktree.new(@linked).git_path("railtree-app-setup"))
 
     output, status = run_script(@linked, "worktree", "--skip-server")
     assert status.success?, output
@@ -217,16 +217,26 @@ class SetupTest < Minitest::Test
     refute File.exist?(File.join(@linked, "calls"))
   end
 
-  def test_agent_hook_recognizes_a_checkout_prepared_by_rails_worktree
-    prepare(@linked, "prune" => true)
+  def test_agent_hook_tracks_each_app_in_the_same_worktree
+    nested = File.join(@linked, "admin")
+    prepare(@linked)
+    prepare(nested, "name" => "admin")
+
+    [ @linked, nested ].each do |app|
+      output, status = run_script(app, "worktree", "--agent-hook")
+      assert status.success?, output
+      assert_includes calls(app), "setup --skip-server"
+    end
     tree = Railtree::GitWorktree.new(@linked)
-    FileUtils.touch(tree.git_path("rails_worktree-setup"))
+    assert File.file?(tree.git_path("railtree-app-setup"))
+    assert File.file?(tree.git_path("railtree-admin-setup"))
 
-    output, status = run_script(@linked, "worktree", "--agent-hook")
-
-    assert status.success?, output
-    assert_empty output
-    refute File.exist?(File.join(@linked, "calls"))
+    [ @linked, nested ].each do |app|
+      output, status = run_script(app, "worktree", "--agent-hook")
+      assert status.success?, output
+      assert_empty output
+      assert_equal 1, calls(app).count("setup --skip-server")
+    end
   end
 
   def test_a_manual_setup_satisfies_the_agent_hook

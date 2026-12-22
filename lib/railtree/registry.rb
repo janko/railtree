@@ -10,14 +10,15 @@ module Railtree
 
     def initialize(tree, config)
       @tree = tree
+      @config = config
       @root = tree.root
       @common = tree.common_dir
       @file = File.join(@common, "#{config.name}-worktrees.json")
       @marker = "#{config.name}-instance"
     end
 
-    # Older registrations contain only the checkout identity and UUID. Only
-    # setup inside that same instance can bind it to a PostgreSQL cluster.
+    # Discovery records the checkout identity and UUID. Only setup inside
+    # that same instance can bind it to a PostgreSQL cluster.
     def record_setup(server, roles, setup_id: nil)
       locked do |entries|
         entry = entries.fetch(@root)

@@ -10,7 +10,7 @@ class PostgreSQLTest < Minitest::Test
   def test_custom_setup_with_pruning_requires_registration_from_this_run
     settings = File.join(@linked, "config/worktree.yml")
     original = File.read(settings)
-    marker = @tree.git_path(Railtree::Setup::MARKER)
+    marker = Railtree::Setup.marker_path(@tree, config)
     untracked = original + "setup_command: [bin/rails, db:create, db:migrate]\n"
     File.write(settings, untracked)
     assert_failure(/did not register.*db:prepare/, @linked, "--skip-server")
@@ -120,7 +120,7 @@ class PostgreSQLTest < Minitest::Test
     assert_includes names, database("development")
   end
 
-  def test_legacy_registration_requires_setup_on_the_original_checkout_before_cleanup
+  def test_discovered_checkout_requires_setup_before_cleanup
     @registry.run("prune")
     assert_failure(/No recorded PostgreSQL server/, @linked, "archive")
     create(database("development"))
@@ -156,7 +156,7 @@ class PostgreSQLTest < Minitest::Test
 
   def test_archived_checkout_can_be_prepared_again_or_replaced_at_the_same_path
     run_ok(@linked, "--skip-server")
-    marker = @tree.git_path(Railtree::Setup::MARKER)
+    marker = Railtree::Setup.marker_path(@tree, config)
     instance = @tree.git_path("#{@app}-instance")
     original = File.read(instance)
     run_ok(@linked, "archive")
@@ -242,11 +242,11 @@ class PostgreSQLTest < Minitest::Test
     assert_includes names, worker
 
     @admin.exec("ALTER DATABASE #{worker} OWNER TO rw_test")
-    FileUtils.touch(@tree.git_path(Railtree::Setup::MARKER))
+    FileUtils.touch(Railtree::Setup.marker_path(@tree, config))
     run_ok(@linked, "archive", env:)
     assert_equal "archive\n", File.read(@events)
     assert_empty names & [ primary, worker ]
-    refute File.exist?(@tree.git_path(Railtree::Setup::MARKER))
+    refute File.exist?(Railtree::Setup.marker_path(@tree, config))
     remove_linked
     run_ok(@main, "prune")
     assert_empty @registry.run("prune")

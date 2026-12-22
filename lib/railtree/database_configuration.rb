@@ -10,6 +10,9 @@ module Railtree
   end
 
   class DatabaseIsolation
+    # Rails appends the worker number after it has resolved database.yml.
+    WORKER_SUFFIX_BYTES = "_999999".bytesize
+
     def initialize(config, tree)
       @config = config
       @tree = tree
@@ -84,6 +87,7 @@ module Railtree
             "#{name}_#{identity}_#{env}"
           end
           limit = db["adapter"] == "postgresql" ? 63 : 64
+          limit -= WORKER_SUFFIX_BYTES if env == "test"
           if isolated.bytesize > limit
             raise Error, "Worktree database name for #{env}.#{role} exceeds #{limit} bytes. Shorten the base name."
           end

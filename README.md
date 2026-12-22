@@ -55,6 +55,10 @@ can supply credentials and hosts. A URL that changes the target name or adapter 
 URL-only configurations need explicit database settings. If you handle isolation yourself,
 set `database: false` and supply your own setup command.
 
+Railtree reserves seven bytes for parallel test worker suffixes such as `_999999`.
+The isolated test name can use up to 56 bytes on PostgreSQL and 57 on MySQL.
+Development names retain the full 63 and 64 bytes respectively.
+
 Existing `Railtree.database("development")` and `Railtree.database("development", "queue")`
 helpers continue to return conventional names. Use the actual Active Record connection
 configuration to inspect custom database names. PostgreSQL cleanup has stricter requirements below.

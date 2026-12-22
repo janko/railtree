@@ -58,6 +58,22 @@ class DatabaseConfigurationTest < Minitest::Test
     end
   end
 
+  def test_reserves_space_for_parallel_worker_suffixes_only_in_test
+    { "postgresql" => 63, "mysql2" => 64, "trilogy" => 64 }.each do |adapter, limit|
+      suffix = "_999999"
+      base = "x" * (limit - suffix.bytesize - "_#{@identity}_test".bytesize)
+      db = { "adapter" => adapter, "database" => base }
+      name = @isolation.apply("test" => db).dig("test", "database")
+      assert_equal limit, (name + suffix).bytesize
+      [ 1, suffix.bytesize ].each do |extra|
+        assert_raises(Railtree::Error) { @isolation.apply("test" => db.merge("database" => base + "x" * extra)) }
+      end
+
+      db["database"] = "x" * (limit - "_#{@identity}_development".bytesize)
+      assert_equal limit, @isolation.apply("development" => db).dig("development", "database").bytesize
+    end
+  end
+
   def test_unmanaged_database_must_be_explicitly_shared
     raw = { "test" => { "catalog" => { "adapter" => "postgresql", "database" => "external", "database_tasks" => false } } }
     assert_raises(Railtree::Error) { @isolation.apply(raw) }

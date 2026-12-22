@@ -18,6 +18,7 @@ module Railtree
     def apply(raw)
       settings = raw.deep_dup
       expected = {}
+      targets = {}
       ISOLATED_ENVIRONMENTS.each do |env|
         next unless settings.key?(env)
         section = settings[env]
@@ -26,7 +27,15 @@ module Railtree
           unless db.is_a?(Hash) && db["database"].is_a?(String) && !db["database"].empty?
             raise Error, "Set an explicit database in database.yml for #{env}.#{role}. Use connection URLs without database names."
           end
-          db["database"] = isolated_name(db, env, role)
+          source = db.fetch("database")
+          target = isolated_name(db, env, role)
+          # Writers and replicas may intentionally name the same source.
+          adapter = db["adapter"] == "trilogy" ? "mysql2" : db["adapter"]
+          original, owner = targets[[adapter, target]] ||= [ source, "#{env}.#{role}" ]
+          if original != source
+            raise Error, "#{owner} and #{env}.#{role} map different databases to the same worktree name. Rename one in database.yml."
+          end
+          db["database"] = target
           expected[[env, role]] = db
         end
       end

@@ -46,7 +46,7 @@ No edits to a standard Rails database configuration are required.
 | --- | --- |
 | SQLite | Keeps local paths such as `storage/development.sqlite3` and in-memory databases. Rejects files outside this checkout. |
 | PostgreSQL, MySQL (mysql2 or Trilogy) | Adds the worktree identity to each database name. For example, `myapp_development` becomes `myapp_feature_a1b2c3d4_development`. |
-| Multiple databases | Isolates each managed database. Replicas naming the same database follow their writer. |
+| Multiple databases | Replicas naming the same database follow their writer. Boot stops if different source names map to one worktree database. |
 | External database | To share an unmanaged connection, set `database_tasks: false` on it and list its role under `external_databases`. The app can still write to it. |
 | No Active Record | The generator sets `database: false` and Railtree skips its database tasks. |
 

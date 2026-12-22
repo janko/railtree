@@ -46,6 +46,18 @@ class DatabaseConfigurationTest < Minitest::Test
     end
   end
 
+  def test_distinct_names_cannot_collapse_onto_one_worktree_database
+    %w[postgresql mysql2 trilogy].each do |adapter|
+      writer = { "adapter" => adapter, "database" => "shop_development" }
+      roles = { "primary" => writer, "jobs" => writer.merge("database" => "shop") }
+      [ roles, roles.to_a.reverse.to_h ].each do |order|
+        error = assert_raises(Railtree::Error) { @isolation.apply("development" => order) }
+        assert_includes error.message, "development.primary"
+        assert_includes error.message, "development.jobs"
+      end
+    end
+  end
+
   def test_unmanaged_database_must_be_explicitly_shared
     raw = { "test" => { "catalog" => { "adapter" => "postgresql", "database" => "external", "database_tasks" => false } } }
     assert_raises(Railtree::Error) { @isolation.apply(raw) }

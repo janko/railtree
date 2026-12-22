@@ -103,7 +103,7 @@
       <div class="explanation">
         <div>
           <h3>Built into Railtree</h3>
-          <p>Run migrations and tests in one worktree without touching another’s data. Each checkout gets its own local port and Rails session cookie in development, so you can sign in as different users in two tabs.</p>
+          <p>Run migrations and tests in one worktree without touching another’s data. With PostgreSQL, you can <a href="#postgresql-cloning">start with a copy of your development data</a>. Each checkout gets its own local port and Rails session cookie, so you can sign in as different users in two tabs.</p>
         </div>
         <div>
           <h3>Configured in this example</h3>
@@ -144,6 +144,21 @@ bin/worktree</code></pre>
 redis_prefix = "shop:#{tree}:"
 queue_name = "shop_#{tree}_default"</code></pre>
         <p>Replace <code>shop</code> with your app name. Use the prefix on every Redis key, and configure both your job producers and workers to use the same queue name. Railtree leaves these connections to your app.</p>
+      </div>
+    </section>
+
+    <section id="postgresql-cloning" class="split" aria-labelledby="cloning-title">
+      <div>
+        <h2 id="cloning-title">PostgreSQL cloning</h2>
+        <p>Reproduce a bug with the same orders and customers you have in your main checkout.</p>
+        <a class="text-link" href="https://github.com/justinko/railtree#clone-development-data-from-postgresql">Cloning requirements <svg aria-hidden="true"><use href="#external"/></svg></a>
+      </div>
+      <div class="instructions">
+        <p>For local PostgreSQL, add <code>--clone</code> to the install command or put this in <code>config/worktree.yml</code> for an existing app.</p>
+        <pre class="snippet"><code>clone_databases: [primary]</code></pre>
+        <p>Railtree copies the main development database before running the new worktree’s migrations. It leaves existing databases alone and prepares test databases separately.</p>
+        <p>When the source is idle, Railtree uses copy-on-write on supported PostgreSQL 18+ setups and a regular template copy otherwise. If the app is connected, Railtree streams <code>pg_dump</code> into <code>pg_restore</code> so you can keep working. Allow space for a full copy.</p>
+        <p>If you use <a href="https://github.com/justinko/railtree#postgresql-cleanup">database cleanup</a>, upgrade every branch that runs it to Railtree 0.2.0 or later before enabling cloning.</p>
       </div>
     </section>
 

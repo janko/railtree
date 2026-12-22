@@ -1,5 +1,8 @@
 # Railtree
 
+[![Gem Version](https://badge.fury.io/rb/railtree.svg)](https://rubygems.org/gems/railtree)
+[![CI](https://github.com/justinko/railtree/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/justinko/railtree/actions/workflows/ci.yml)
+
 Run multiple copies of your Rails app side by side, each with its own databases, cookies, and URL.
 
 Railtree uses the Git checkout path to identify a worktree. Switching branches keeps the same
@@ -318,4 +321,26 @@ Integration tests skip locally when the tools are missing and are required in CI
 ```bash
 bundle install
 bundle exec rake test
+ruby script/verify-package
 ```
+
+## Releasing
+
+1. Update `Railtree::VERSION` and add a matching `## X.Y.Z` section to [the changelog](CHANGELOG.md).
+   Merge the reviewed changes into `main` after CI passes.
+2. Run [Release](https://github.com/justinko/railtree/actions/workflows/release.yml) on `main`
+   with the exact version, for example `0.1.0`. The workflow tests the selected commit on
+   both Rails versions and installs the built gem in a fresh app.
+3. Check [RubyGems](https://rubygems.org/gems/railtree) and the
+   [GitHub release](https://github.com/justinko/railtree/releases). The workflow verifies
+   the published checksum before creating the tag and release.
+
+The `release` environment allows only `main`. RubyGems trusts `justinko/railtree`,
+`release.yml`, and that environment through [trusted publishing](https://guides.rubygems.org/trusted-publishing/).
+For the first release, register a pending publisher for `railtree` and set the environment
+variable `RUBYGEMS_OWNER_ID` in GitHub Actions to the numeric RubyGems account ID.
+No stored RubyGems API key is needed.
+
+If the upload succeeded but the GitHub release failed, rerun the failed job on the same
+workflow run. It reuses the verified artifact, skips an identical published version,
+and refuses a different checksum or a tag pointing to another commit.

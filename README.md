@@ -40,6 +40,28 @@ to start again without setup.
 For a monorepo, install and run Railtree in each Rails app directory. Use a distinct
 `--app-name` per app. Linked files come from the same subdirectory in the main checkout.
 
+### Read the port before Rails boots
+
+If you run a Ruby launcher such as `bin/dev` directly and it boots Rails in the
+same process, read the checkout's port before loading the application.
+
+```ruby
+require "bundler/setup"
+require "railtree/server"
+
+ENV["PORT"] = Railtree::Server.port.to_s
+```
+
+Run this from the Rails app directory or pass its path to `Railtree::Server.port`.
+It returns the same integer port as the local launcher and honors an explicit
+`PORT`. Your server still needs to bind the port. The helper neither reserves
+it nor starts Portless. For a proxy URL, use `bin/worktree --server` and let
+your launcher use the port assigned by Portless.
+
+Use `require "railtree/server"` or `require "railtree/setup"` before boot.
+Leave `require "railtree"` to Rails' normal `Bundler.require` so Railtree
+can register its database, session and URL hooks.
+
 ## Database isolation
 
 Linked worktrees apply these rules in development and test during Rails boot and database tasks.

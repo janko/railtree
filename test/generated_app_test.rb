@@ -32,7 +32,20 @@ class GeneratedAppTest < Minitest::Test
     assert_includes @install_output, "PostgreSQL detected"
     assert_includes @install_output, "add database_strategy: clone to config/worktree.yml"
     refute YAML.safe_load_file(File.join(@main, "config/worktree.yml")).key?("database_strategy")
-    prepare
+    setup = prepare
+    # Boot the generated app in the launcher's process, using its real Bundler.require.
+    output = run_ok(@linked, RbConfig.ruby, "-e", <<~'RUBY')
+      require "bundler/setup"
+      require "railtree/server"
+      ENV["PORT"] = Railtree::Server.port.to_s
+      require_relative "config/environment"
+      puts JSON.generate([ENV.fetch("PORT"), Rails.application.routes.default_url_options.fetch(:port),
+        ActiveRecord::Base.connection.current_database])
+    RUBY
+    port, route_port, database = JSON.parse(output.lines.last)
+    assert_includes setup, "App URL: http://localhost:#{port}"
+    assert_equal port.to_i, route_port
+    assert_equal "main_#{Railtree::GitWorktree.new(@linked).identity}_development", database
     check_server_databases
   end
 
@@ -109,6 +122,7 @@ class GeneratedAppTest < Minitest::Test
       output = run_ok(@linked, "bin/worktree", "--skip-server")
       assert_match %r{App URL: http://localhost:\d+}, output
       assert_empty run_ok(@linked, "bin/worktree", "--agent-hook")
+      output
     end
 
     def check_server_databases

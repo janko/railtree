@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Read the checkout's port with `Railtree::Server.port` before Rails boots.
+  Requiring `railtree/server` or `railtree/setup` early now lets Rails load
+  the Railtie later in the same process.
 - Choose fresh setup, a main checkout clone or a reusable seeded PostgreSQL
   template with `database_strategy`. Override it per setup with
   `--database-strategy`. Resets rebuild using the selected strategy.

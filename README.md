@@ -151,19 +151,25 @@ external references, use [`prepare_primary_clone`](#clone-development-data-from-
 to detach them. A configured hook always runs and its failure stops setup.
 The declaration never applies to a copy of the main database.
 
-One template per repository, application name and cluster is shared across
-branches. Changes to the schema, migrations, `db/seeds.rb`, files under
+Railtree keeps **up to three seeded templates** per repository, application
+name and PostgreSQL cluster. Worktrees on any branch share a template when
+their inputs have the same fingerprint. For example, if a branch adds a
+migration, its first new checkout builds a second template. A new checkout
+of the original branch can still reuse the first one. When the cache is
+full, a new fingerprint replaces the least recently used template.
+
+The fingerprint covers the schema, migrations, `db/seeds.rb`, files under
 `db/seeds/`, the split seed file, `Gemfile.lock`, declared dependencies,
-Rails or PostgreSQL versions, or schema settings cause a rebuild on the next
-missing primary. Specify app-relative inputs for helpers and data outside the
-defaults. Refresh manually for environment changes. Set a positive age in
-seconds, minutes, hours or days (`30s`, `15m`, `12h`, `7d`) to limit reuse.
-A copied timestamp still refers to build time. Choose fresh for data that
-must be current.
+Rails and PostgreSQL versions, and database settings. List app-relative
+paths in `seed_dependencies` for other helpers and data. Refresh manually
+for environment changes. Set `template_max_age` to a positive duration
+(`30s`, `15m`, `12h`, `7d`) to limit reuse. Age runs from the original
+build, even after repeated copies. An expired match is rebuilt in place.
+Choose fresh for data that must be current.
 
 Railtree passes the primary's template, encoding, locale, collation, character
 type, tablespace and connection limit settings to Rails when building the
-template. Changing these settings invalidates the cache. If you set `template`
+template. Changing these settings changes the fingerprint. If you set `template`
 in `database.yml`, choose a designated PostgreSQL template such as `template0`.
 Check that any custom template contains only reusable data. Railtree must own
 the staging database to verify and remove it.
@@ -171,17 +177,23 @@ the staging database to verify and remove it.
 Run these in a linked checkout with the seeded strategy enabled.
 
 ```sh
-bin/worktree template:status   # missing, current, stale or expired
-bin/worktree template:refresh  # rebuild even when current
-bin/worktree template:remove   # remove the verified template
+bin/worktree template:status   # current fingerprint's state and cache occupancy
+bin/worktree template:refresh  # rebuild just this fingerprint, even when current
+bin/worktree template:remove   # remove all verified templates and their files
 ```
 
-Concurrent builds serialize. A failed build leaves the previous template
-intact. Archive and prune leave it alone, and template maintenance leaves
-checkout databases alone. Remove it before deleting the repository. Allow
-space for the template, a replacement during refresh, and a full copy per
-checkout. After a forced kill, review any orphaned `railtree_stage_` or
-`railtree_previous_` databases manually.
+Status reports `missing` for an empty cache, `stale` if only other
+fingerprints are cached, or `current` or `expired` for a match. Checking
+status leaves the eviction order unchanged. Refresh follows the same
+eviction rules as setup. Removal skips any database Railtree cannot verify
+and reports an error. Clear the cache before deleting the repository.
+
+Builds and copies run one at a time. A failed build leaves all cached
+templates intact. Archive and prune leave the cache alone. Template
+maintenance and eviction leave checkout databases alone. Allow space for
+three templates, a temporary replacement, any associated files, and a full
+copy per checkout. After a forced kill, review any orphaned `railtree_stage_`
+or `railtree_previous_` databases manually.
 
 ### Override one checkout
 
@@ -251,7 +263,9 @@ Railtree::SeededTemplate.prepare!(
 ```
 
 The caller owns the checkout lock, registration, secondary databases and
-cleanup. Existing destinations are preserved. To include local files, pass
+cleanup. Existing destinations are preserved. The same three-template
+cache applies, and each generation keeps its own files until replacement
+or removal. To include local files, pass
 `artifacts:` with an object implementing `capture(connection, directory)` and
 `restore(connection, directory)`. Capture copies reusable files into an empty
 directory under Git's common directory. Restore gets that generation's

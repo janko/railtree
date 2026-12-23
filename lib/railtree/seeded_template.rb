@@ -3,8 +3,7 @@ require_relative "postgresql_copy"
 require_relative "template_fingerprint"
 
 module Railtree
-  # A single sealed development primary per repository, app and local cluster.
-  # Keep the previous generation usable until its replacement is complete.
+  # Sealed development primaries shared by fingerprint across linked checkouts.
   class SeededTemplate
     include PostgreSQLCopy
 
@@ -33,9 +32,10 @@ module Railtree
       @role = validate_primary!(primary, operation)
       @config = @role.configuration_hash
       key = Digest::SHA256.hexdigest(File.join(@directory, @settings.name))[0, 24]
-      @name = "railtree_template_#{key}"
+      base = "railtree_template_#{key}"
+      @slots = [base, "#{base}_2", "#{base}_3"]
       original = ActiveRecord::Base.connection_db_config
-      File.open(File.join(@directory, "#{@name}.lock"), "a") do |lock|
+      File.open(File.join(@directory, "#{base}.lock"), "a") do |lock|
         raise Error, "Cannot lock template" unless lock.flock(File::LOCK_EX)
         prepare(operation)
       end
@@ -72,17 +72,13 @@ module Railtree
 
       def prepare(operation)
         @server = Databases.new(@tree.identity).register_setup if @managed && @settings.prune? && !operation
-        connect("postgres") do |db|
+        entries = connect("postgres") do |db|
           if !operation && database(db, @target)
             puts "Keeping existing #{@target}"
             return
           end
+          return remove_all(db) if operation == "remove"
           @version = db.select_value("SHOW server_version_num")
-          @previous = generation(db)
-          if operation == "remove"
-            remove(db, @name, @previous) if @previous
-            return
-          end
           # PostgreSQL also accepts ordinary databases as the TEMPLATE source.
           # A seeded build must never inherit a checkout's private records.
           if (template = @config[:template])
@@ -91,6 +87,7 @@ module Railtree
               raise Error, "Use a designated PostgreSQL template database for seeded setup"
             end
           end
+          @slots.filter_map { |slot| generation(db, slot) }
         end
         @file = ActiveRecord::Tasks::DatabaseTasks.schema_dump_path(@role)
         unless @file && File.file?(@file) && @role.schema_format == :ruby
@@ -100,20 +97,28 @@ module Railtree
           raise Error, "seed: true requires db/railtree_seeds.rb for reusable records"
         end
         @digest = fingerprint
+        match = entries.find { |entry| entry[:digest] == @digest }
+        if match && match[:files] != !!@artifacts
+          raise Error, "Unexpected artifact type for #{match[:name]}"
+        end
         return if operation == "validate"
 
-        state = if !@previous
+        state = if entries.empty?
           "missing"
-        elsif @previous[:digest] != @digest
+        elsif !match
           "stale"
-        elsif expired?(@previous)
+        elsif expired?(match)
           "expired"
         else
           "current"
         end
-        puts "Seeded template #{@name} is #{state}"
+        puts "Seeded template is #{state} (#{entries.size}/#{@slots.size} cached)"
         return if operation == "status"
 
+        @previous = match
+        @previous = entries.min_by { |entry| entry[:used] } if !match && entries.size == @slots.size
+        @name = @previous ? @previous[:name] : (@slots - entries.map { |entry| entry[:name] }).first
+        @usage = entries.map { |entry| entry[:used] }.max.to_i + 1
         if operation == "refresh" || state != "current"
           timed("Built seeded template #{@name}") { stage(copy: false) }
         end
@@ -141,32 +146,57 @@ module Railtree
         TemplateFingerprint.new(@settings, @role, @file).digest(@version, artifacts: !!@artifacts)
       end
 
-      def marker(oid)
-        "railtree-seeded-v1:#{@server}:#{@name}:#{oid}:"
+      def write_generation(db, database, oid, created)
+        tag = ["railtree-seeded-v2", @server, @name, oid, @usage, @artifacts ? "files" : "rows", created, @digest].join(":")
+        db.execute("COMMENT ON DATABASE #{db.quote_table_name(database)} IS #{db.quote(tag)}")
       end
 
-      def generation(db)
-        row = database(db, @name)
+      def generation(db, name = @name, slot: name)
+        row = database(db, name)
         return unless row
         oid = row.fetch("oid")
         tag = db.select_value(<<~SQL)
           SELECT shobj_description(oid, 'pg_database') FROM pg_database
-          WHERE oid = #{db.quote(oid)} AND NOT datallowconn AND NOT datistemplate
+          WHERE oid = #{db.quote(oid)} AND datname = #{db.quote(name)} AND NOT datallowconn AND NOT datistemplate
         SQL
-        match = /\A#{Regexp.escape(marker(oid))}(files|rows):(\d+):([0-9a-f]{64})\z/.match(tag.to_s)
-        raise Error, "Refusing unverified template #{@name}" unless match && row["sessions"].zero?
-        { oid:, files: match[1] == "files", created: match[2].to_i, digest: match[3] }
+        identity = Regexp.escape("#{@server}:#{slot}:#{oid}")
+        case tag
+        when /\Arailtree-seeded-v2:#{identity}:([1-9]\d*):(.+)\z/
+          used, data = $1.to_i, $2
+        when /\Arailtree-seeded-v1:#{identity}:(.+)\z/
+          # The original single template predates usage tracking.
+          used, data = 0, $1 if slot == @slots.first
+        end
+        match = /\A(files|rows):(\d+):([0-9a-f]{64})\z/.match(data)
+        raise Error, "Refusing unverified template #{name}" unless used && match && row["sessions"].zero?
+        { name: slot, oid:, files: match[1] == "files", used:, created: match[2].to_i, digest: match[3] }
       end
 
-      def artifact_dir(oid)
-        File.join(@directory, "#{@name}-#{@server}-#{oid}")
+      def artifact_dir(oid, slot = @name)
+        File.join(@directory, "#{slot}-#{@server}-#{oid}")
+      end
+
+      def remove_all(db)
+        errors = []
+        @slots.each do |slot|
+          entry = generation(db, slot)
+          remove(db, slot, entry) if entry
+        rescue Error => error
+          errors << error.message
+        end
+        raise Error, errors.join("\n") unless errors.empty?
       end
 
       def remove(db, name, record)
         oid = record.fetch(:oid)
-        verify_temporary!(db, name, oid)
+        if record[:name]
+          # A displaced database still carries its original slot's comment.
+          raise Error, "Template changed: #{name}" unless generation(db, name, slot: record[:name]) == record
+        else
+          verify_temporary!(db, name, oid)
+        end
         db.drop_database(name)
-        directory = artifact_dir(oid)
+        directory = artifact_dir(oid, record[:name] || @name)
         FileUtils.remove_entry(directory) if record[:files] && File.directory?(directory) && !File.symlink?(directory)
       end
 
@@ -193,7 +223,11 @@ module Railtree
           Thread.handle_interrupt(Interrupt => :never) do
             if copy
               Registry.new(@tree, @settings).protect_primary_clone(@server) if @managed
-              rename(db, name, @target)
+              db.transaction do
+                rename(db, name, @target)
+                # Count a new build once. A hit becomes recent only if the copy commits.
+                write_generation(db, @name, @previous[:oid], @previous[:created]) if @previous[:used] != @usage
+              end
               oid = nil
             else
               backup = publish(db, name, oid)
@@ -214,10 +248,9 @@ module Railtree
 
       def publish(db, name, oid)
         backup = "railtree_previous_#{SecureRandom.hex(12)}"
-        tag = "#{marker(oid)}#{@artifacts ? "files" : "rows"}:#{Time.now.to_i}:#{@digest}"
         db.transaction do
           db.execute("ALTER DATABASE #{db.quote_table_name(name)} ALLOW_CONNECTIONS false")
-          db.execute("COMMENT ON DATABASE #{db.quote_table_name(name)} IS #{db.quote(tag)}")
+          write_generation(db, name, oid, Time.now.to_i)
           rename(db, @name, backup) if @previous
           rename(db, name, @name)
         end

@@ -101,10 +101,14 @@ module Railtree
         callback = Rails.application.config.railtree.before_database_drop
         if callback && remaining.key?(@primary)
           yield
-          verify_environment!(@primary, remaining.fetch(@primary)) do |metadata|
+          oid = remaining.fetch(@primary)
+          verify_environment!(@primary, oid) do |metadata, connection|
             # The cleanup branch may see a different schema's metadata table.
             if cloned_primary || metadata[:railtree_cloned_from]
-              raise Error, "Cannot run before_database_drop on cloned primary #{@primary}. Disable the callback before cleanup."
+              unless Rails.application.config.railtree.prepare_primary_clone && metadata[:railtree_cloned_from] &&
+                  metadata[:railtree_prepared_primary] == preparation_stamp(connection, @primary, oid)
+                raise Error, "Cannot run before_database_drop on cloned primary #{@primary}. Cannot verify clone preparation."
+              end
             end
             invoke_callback(callback)
           end

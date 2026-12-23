@@ -213,6 +213,63 @@ class DatabaseClonerTest < Minitest::Test
     assert_equal "main", token(@target)
   end
 
+  def test_preparation_detaches_only_the_new_primary_and_cleanup_can_retry
+    enable_cloning("primary, queue")
+    create(@source, token: "main")
+    create(database("development_queue", nil), token: "jobs")
+    env = { "PREPARE_CLONE" => "yes", "CALLBACK" => "yes" }
+    run_ok(@linked, "--skip-server", env:)
+    assert_equal "detached", token(@target)
+    assert_equal "jobs", token(database("development_queue"))
+    connection(@target) { |db| db.exec("UPDATE resources SET token = 'local'") }
+    run_ok(@linked, "--skip-server", env:)
+    assert_equal "local", token(@target)
+    remove_linked
+    before = names.sort
+    output, status = run_app(@main, "prune", env: env.merge("CALLBACK" => "fail"))
+    refute status.success?, output
+    assert_includes output, "callback failed"
+    assert_equal before, names.sort
+    run_ok(@main, "prune", env:)
+    assert_equal %w[setup setup local local], File.readlines(@events, chomp: true)
+    refute_includes names, @target
+    assert_equal "main", token(@source)
+  end
+
+  def test_failed_preparation_discards_the_temporary_copy
+    create(@source, token: "main")
+    before = names.sort
+    assert_failure(/preparation failed/, env: { "PREPARE_CLONE" => "fail" })
+    assert_failure(/prepare_primary_clone failed/, env: { "PREPARE_CLONE" => "reject" })
+    assert_equal before, names.sort
+    assert_equal "main", token(@source)
+  end
+
+  def test_cleanup_requires_preparation_for_the_same_schema_path
+    create(@source, token: "main")
+    connection(@source) { |db| db.exec("CREATE SCHEMA alternate") }
+    env = { "PREPARE_CLONE" => "yes", "CALLBACK" => "yes" }
+    run_ok(@linked, "--skip-server", env:)
+    yaml = File.join(@linked, "config/database.yml")
+    File.write(yaml, File.read(yaml).sub("primary:", "primary:\n    schema_search_path: alternate,public"))
+    output, status = run_app(@linked, "archive", env:)
+    refute status.success?, output
+    assert_includes output, "Cannot run before_database_drop"
+    assert_equal "detached", token(@target)
+    assert_equal "setup\n", File.read(@events)
+  end
+
+  def test_adding_preparation_later_does_not_authorize_an_unprepared_copy
+    create(@source, token: "main")
+    run_ok(@linked, "--skip-server")
+    env = { "PREPARE_CLONE" => "yes", "CALLBACK" => "yes" }
+    output, status = run_app(@linked, "archive", env:)
+    refute status.success?, output
+    assert_includes output, "Cannot run before_database_drop"
+    assert_equal "main", token(@target)
+    assert_equal "setup\n", File.read(@events)
+  end
+
   def test_callback_cannot_act_on_a_copy_even_from_a_different_checkout
     create(@source, token: "main")
     env = { "CALLBACK" => "yes" }

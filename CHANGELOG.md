@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.1
 
 - Allow primary cloning with a cleanup callback when the application detaches
   shared resources using `config.railtree.prepare_primary_clone` before setup.

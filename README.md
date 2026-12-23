@@ -184,7 +184,8 @@ source, be able to create databases, connect to `postgres`, and read
 and `setup_command` are incompatible with cloning selected roles.
 
 Pruning is optional. With `prune: true`, include additional cloned roles in
-`databases` as well. If your application uses `before_database_drop`, provide
+`databases` as well. If your application uses `before_database_drop`, use Railtree
+0.2.1 or later on every branch that clones or cleans up the primary. Provide
 `prepare_primary_clone` to clear references to resources owned by the source.
 For example, a photo app might delete stored images during cleanup. Clear
 the storage keys in the copy so cleanup only deletes images added in that

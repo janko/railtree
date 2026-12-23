@@ -7,7 +7,11 @@
   `--database-strategy`. Resets rebuild using the selected strategy.
 - Replace `clone_databases` with `database_strategy: clone` and `clone_roles`.
   Use `--database-strategy=clone` in place of the installer’s `--clone`.
-- Inspect, refresh and remove seeded templates independently of worktrees.
+- Reuse up to three seeded PostgreSQL templates across branches per repository,
+  app name and cluster. A fourth fingerprint replaces the least recently used
+  template. Allow room for a temporary replacement and each checkout copy.
+  `template:status` shows cache usage, `template:refresh` rebuilds the current
+  fingerprint and `template:remove` clears all verified templates.
 - Set `config.railtree.seeded_template_safe_to_copy = true` to allow cleanup
   without a preparation hook when reusable seeds have no shared resource
   references. Main database clones still require the hook for cleanup callbacks.

@@ -52,6 +52,109 @@ class SeededTemplateTest < Minitest::Test
     assert_equal ["seeded"], tokens(database("development", Railtree::GitWorktree.new(other)))
   end
 
+  def test_alternating_branches_reuse_each_fingerprint
+    outputs = %w[A A B A B].each_with_index.map do |token, index|
+      root = branch("branch-#{index}", token)
+      output = run_ok(root, "--skip-server")
+      assert_equal [token], tokens(database("development", Railtree::GitWorktree.new(root)))
+      output
+    end
+    assert_equal [true, false, true, false, false], outputs.map { |out| out.include?("Built seeded template") }
+    assert_equal [4, 5], [@template, "#{@template}_2"].map { |slot| template_tag(slot).split(":")[4].to_i }
+    refute_includes names, "#{@template}_3"
+  end
+
+  def test_concurrent_different_fingerprints_remain_reusable
+    roots = %w[A B].map { |token| branch("branch-#{token}", token) }
+    results = roots.map { |root| Thread.new { run_app(root, "--skip-server") } }.map(&:value)
+    results.each do |out, status|
+      assert status.success?, out
+      assert_includes out, "Built seeded template"
+    end
+    roots.zip(%w[A B]).each do |root, token|
+      assert_includes run_ok(root, "template:status"), "current (2/3 cached)"
+      assert_equal [token], tokens(database("development", Railtree::GitWorktree.new(root)))
+    end
+  end
+
+  def test_lru_eviction_preserves_other_entries_and_checkout_cleanup
+    env = { "CALLBACK" => "yes", "SAFE_SEEDS" => "yes" }
+    seed("A")
+    run_ok(@linked, "template:refresh")
+    seed("B")
+    run_ok(@linked, "--skip-server", env:)
+    second = "#{@template}_2"
+    connection(@target) do |db|
+      source = db.exec("SELECT value FROM ar_internal_metadata WHERE key = 'railtree_cloned_from'").getvalue(0, 0)
+      assert_equal second, source
+    end
+    seed("C")
+    run_ok(@linked, "template:refresh")
+    before = template_snapshot
+    refute_includes run_ok(branch("reuse", "A"), "--skip-server"), "Built seeded template"
+    seed("B")
+    assert_includes run_ok(@linked, "template:status"), "current (3/3 cached)"
+    assert_equal before.fetch(second), template_snapshot.fetch(second)
+    seed("D")
+    run_ok(@linked, "template:refresh")
+    after = template_snapshot
+    assert_equal before.fetch(@template).first, after.fetch(@template).first
+    assert_equal before.fetch("#{@template}_3"), after.fetch("#{@template}_3")
+    refute_equal before.fetch(second).first, after.fetch(second).first
+    assert_equal ["B"], tokens(@target)
+    run_ok(@linked, "archive", env:)
+    assert_includes File.readlines(@events, chomp: true), "B"
+    assert_equal after, template_snapshot
+    run_ok(@linked, "template:remove")
+    assert_empty template_snapshot
+  end
+
+  def test_failed_build_refresh_and_copy_preserve_full_cache
+    %w[A B C].each do |token|
+      seed(token)
+      run_ok(@linked, "template:refresh")
+    end
+    before = template_snapshot
+    seed("A")
+    out, status = run_app(@linked, "--skip-server", env: { "PREPARE_CLONE" => "reject" })
+    refute status.success?, out
+    assert_includes out, "prepare_primary_clone failed"
+    assert_equal before, template_snapshot
+    %w[A D].each do |token|
+      seed(token)
+      out, status = run_app(@linked, "template:refresh", env: { "FAIL_SEED" => "yes" })
+      refute status.success?, out
+      assert_includes out, "seed failed"
+      assert_equal before, template_snapshot
+    end
+    refute_includes names, @target
+    refute names.any? { |name| name.start_with?("railtree_stage_", "railtree_previous_") }
+  end
+
+  def test_unverified_slot_blocks_setup_refresh_and_reset_but_only_verified_slots_are_removed
+    run_ok(@linked, "template:refresh")
+    second = "#{@template}_2"
+    create(second, token: "unrelated")
+    before = template_snapshot
+    ["--skip-server", "template:refresh"].each do |action|
+      out, status = run_app(@linked, action)
+      refute status.success?, out
+      assert_includes out, "Refusing unverified template #{second}"
+      assert_equal before, template_snapshot
+    end
+    run_ok(@linked, "--database-strategy=fresh", "--skip-server")
+    out, status = run_app(@linked, "--reset", "--skip-server", env: { "CALLBACK" => "yes", "SAFE_SEEDS" => "yes" })
+    refute status.success?, out
+    assert_includes out, "Refusing unverified template #{second}"
+    assert_equal "setup\n", File.read(@events)
+    assert_equal ["seeded"], tokens(@target)
+    out, status = run_app(@linked, "template:remove")
+    refute status.success?, out
+    assert_includes out, "Refusing unverified template #{second}"
+    assert_equal before.slice(second), template_snapshot
+    assert_equal ["unrelated"], tokens(second)
+  end
+
   def test_fresh_agent_waits_for_a_one_time_seeded_build_without_pruning
     File.write(File.join(@linked, "config/worktree.yml"), "name: #{@app}\n")
     ready = File.join(@directory, "building")
@@ -141,6 +244,21 @@ class SeededTemplateTest < Minitest::Test
     assert_includes output, "Refusing unverified template"
     assert_equal ["unrelated"], tokens(@template)
     refute_includes names, @target
+  end
+
+  def test_mismatched_slot_identity_or_invalid_counter_cannot_authorize_removal
+    run_ok(@linked, "template:refresh")
+    tag = template_tag(@template)
+    oid = template_oid
+    [tag.sub(@template, "#{@template}_2"), tag.sub(":#{oid}:1:", ":#{oid}:0:"),
+      tag.sub(":#{oid}:1:", ":0:1:"), tag.sub(/\Arailtree-seeded-v2:\d+:/, "railtree-seeded-v2:0:")].each do |invalid|
+      refute_equal tag, invalid
+      set_tag(@template, invalid)
+      output, status = run_app(@linked, "template:remove")
+      refute status.success?, output
+      assert_includes output, "Refusing unverified template"
+      assert_equal oid, template_oid
+    end
   end
 
   def test_seeded_template_reuses_only_seed_rows_and_honors_maintenance
@@ -297,22 +415,33 @@ class SeededTemplateTest < Minitest::Test
     inputs = File.join(@linked, "palette")
     FileUtils.mkdir_p(File.join(inputs, "nested"))
     add_settings("seed_dependencies: [palette]\ntemplate_max_age: 7d")
-    assert_includes run_ok(@linked, "template:status"), "missing"
+    assert_includes run_ok(@linked, "template:status"), "missing (0/3 cached)"
     refute_includes names, @template
     run_ok(@linked, "template:refresh")
     assert_includes run_ok(@linked, "template:status"), "current"
     old = template_oid
     File.write(File.join(inputs, "nested/colors.csv"), "blue")
-    assert_includes run_ok(@linked, "template:status"), "stale"
+    assert_includes run_ok(@linked, "template:status"), "stale (1/3 cached)"
     assert_equal old, template_oid
     run_ok(@linked, "template:refresh")
-    refute_equal old, template_oid
-    tag = @admin.exec_params("SELECT shobj_description(oid,'pg_database') FROM pg_database WHERE datname=$1", [@template]).getvalue(0, 0)
-    expired = tag.sub(/:\d+:([0-9a-f]{64})\z/, ':1:\1')
-    @admin.exec("COMMENT ON DATABASE #{@admin.quote_ident(@template)} IS #{@admin.escape_literal(expired)}")
+    assert_equal old, template_oid
+    second = "#{@template}_2"
+    previous = template_oid(second)
+    run_ok(@linked, "template:refresh")
+    assert_equal old, template_oid
+    refute_equal previous, template_oid(second)
+    previous = template_oid(second)
+    created = Time.now.to_i - 3600
+    set_tag(second, template_tag(second).sub(/:\d+:([0-9a-f]{64})\z/, ":#{created}:\\1"))
+    refute_includes run_ok(@linked, "--skip-server"), "Built seeded template"
+    assert_includes template_tag(second), ":#{created}:"
+    run_ok(@linked, "archive")
+    set_tag(second, template_tag(second).sub(":#{created}:", ":1:"))
     assert_includes run_ok(@linked, "template:status"), "expired"
     refute_includes names, @target
     assert_includes run_ok(@linked, "--skip-server"), "Built seeded template"
+    refute_equal previous, template_oid(second)
+    assert_equal old, template_oid
     assert_includes run_ok(@linked, "template:status"), "current"
   end
 
@@ -490,57 +619,66 @@ class SeededTemplateTest < Minitest::Test
   end
 
   def test_application_owned_primary_and_files_are_published_only_after_restore
-    script = <<~'RUBY'
-      require "railtree/seeded_template"
-      class Covers
-        def capture(connection, directory)
-          File.write(File.join(directory, "title"), connection.select_value("SELECT token FROM resources"))
-          ENV["FAIL"] != "capture"
-        end
-
-        def restore(connection, directory)
-          title = File.read(File.join(directory, "title"))
-          File.write("title", title)
-          ENV["FAIL"] != "restore"
-        end
-      end
-      original = ActiveRecord::Base.connection_db_config
-      begin
-        Railtree::SeededTemplate.prepare!(primary: (original unless ENV["FAIL"] == "primary"), destination: ENV.fetch("EXPECTED"),
-          name: ENV.fetch("APP_NAME"), artifacts: Covers.new)
-      ensure
-        raise "Wrong connection" unless original == ActiveRecord::Base.connection_db_config
-      end
-    RUBY
-    run = ->(failure = nil, expected = @target) do
-      env = { "APP_NAME" => @app, "EXPECTED" => expected, "FAIL" => failure }
-      run_app(@linked, "runner", script, env:, script: "bin/rails")
-    end
     directory = File.join(@tree.common_dir, "#{@template}-*")
-    output, status = run.call("primary")
+    output, status = run_with_artifacts(@linked, failure: "primary")
     refute status.success?, output
     assert_includes output, "expected isolated destination"
-    output, status = run.call(nil, @source)
+    output, status = run_with_artifacts(@linked, expected: @source)
     refute status.success?, output
     assert_includes output, "isolated PostgreSQL"
-    output, status = run.call("capture")
+    output, status = run_with_artifacts(@linked, failure: "capture")
     refute status.success?, output
     assert_includes output, "capture failed"
     assert_empty Dir[directory]
     refute_includes names, @template
-    output, status = run.call("restore")
+    output, status = run_with_artifacts(@linked, failure: "restore")
     refute status.success?, output
     assert_includes output, "restore failed"
     refute_includes names, @target
     assert_equal 1, Dir[directory].size
     oid = template_oid
-    output, status = run.call
+    legacy = template_tag(@template).sub("v2:", "v1:").sub(":#{oid}:1:files:", ":#{oid}:files:")
+    set_tag(@template, legacy)
+    output, status = run_with_artifacts(@linked, failure: "restore")
+    refute status.success?, output
+    assert_includes output, "restore failed"
+    assert_equal legacy, template_tag(@template)
+    output, status = run_with_artifacts(@linked)
     assert status.success?, output
+    refute_includes output, "Built seeded template"
+    assert_match(/\Arailtree-seeded-v2:/, template_tag(@template))
     assert_equal oid, template_oid
     assert_equal ["seeded"], tokens(@target)
     assert_equal "seeded", File.read(File.join(@linked, "title"))
     run_ok(@linked, "template:remove")
     assert_empty Dir[directory]
+  end
+
+  def test_artifacts_follow_generations_through_reuse_failure_and_eviction
+    files = -> { Dir[File.join(@tree.common_dir, "#{@template}*/title")].to_h { |path| [path, File.read(path)] } }
+    %w[A B C A].each_with_index do |token, index|
+      root = branch("files-#{index}", token)
+      output, status = run_with_artifacts(root)
+      assert status.success?, output
+      assert_equal token, File.read(File.join(root, "title"))
+      refute_includes output, "Built seeded template" if index == 3
+    end
+    before = files.call
+    assert_equal %w[A B C], before.values.sort
+    snapshot = template_snapshot
+    root = branch("files-D", "D")
+    output, status = run_with_artifacts(root, failure: "capture")
+    refute status.success?, output
+    assert_includes output, "capture failed"
+    assert_equal before, files.call
+    assert_equal snapshot, template_snapshot
+    output, status = run_with_artifacts(root)
+    assert status.success?, output
+    assert_equal "D", File.read(File.join(root, "title"))
+    assert_equal %w[A C D], files.call.values.sort
+    assert_equal before.except(before.key("B")), files.call.slice(*before.keys)
+    run_ok(@linked, "template:remove")
+    assert_empty Dir[File.join(@tree.common_dir, "#{@template}*/*")]
   end
 
   def test_bad_template_settings_are_rejected
@@ -559,8 +697,66 @@ class SeededTemplateTest < Minitest::Test
       File.open(File.join(@linked, "config/worktree.yml"), "a") { |file| file.puts text }
     end
 
-    def template_oid
-      @admin.exec_params("SELECT oid FROM pg_database WHERE datname=$1", [@template]).getvalue(0, 0)
+    def run_with_artifacts(root, failure: nil, expected: database("development", Railtree::GitWorktree.new(root)))
+      script = <<~'RUBY'
+        require "railtree/seeded_template"
+        class Covers
+          def capture(connection, directory)
+            File.write(File.join(directory, "title"), connection.select_value("SELECT token FROM resources"))
+            ENV["FAIL"] != "capture"
+          end
+
+          def restore(connection, directory)
+            title = File.read(File.join(directory, "title"))
+            File.write("title", title)
+            ENV["FAIL"] != "restore"
+          end
+        end
+        original = ActiveRecord::Base.connection_db_config
+        begin
+          Railtree::SeededTemplate.prepare!(primary: (original unless ENV["FAIL"] == "primary"), destination: ENV.fetch("EXPECTED"),
+            name: ENV.fetch("APP_NAME"), artifacts: Covers.new)
+        ensure
+          raise "Wrong connection" unless original == ActiveRecord::Base.connection_db_config
+        end
+      RUBY
+      env = { "APP_NAME" => @app, "EXPECTED" => expected, "FAIL" => failure }
+      run_app(root, "runner", script, env:, script: "bin/rails")
+    end
+
+    def seed(token, root = @linked)
+      File.write(File.join(root, "db/seeds.rb"), <<~RUBY)
+        raise "seed failed" if ENV["FAIL_SEED"]
+        Resource.create!(token: #{token.inspect}) if Rails.env.development?
+      RUBY
+    end
+
+    def branch(name, token)
+      root = File.join(@directory, name)
+      git(@main, "worktree", "add", "--quiet", "-b", name, root)
+      write_app(root)
+      configure(root)
+      seed(token, root)
+      root
+    end
+
+    def template_snapshot
+      result = @admin.exec_params(<<~SQL, [@template, "#{@template}_2", "#{@template}_3"])
+        SELECT datname, oid, shobj_description(oid, 'pg_database') FROM pg_database WHERE datname IN ($1, $2, $3)
+      SQL
+      result.values.to_h { |name, oid, tag| [name, [oid, tag]] }
+    end
+
+    def template_oid(name = @template)
+      template_snapshot.fetch(name).first
+    end
+
+    def template_tag(name)
+      template_snapshot.fetch(name).last
+    end
+
+    def set_tag(name, tag)
+      @admin.exec("COMMENT ON DATABASE #{@admin.quote_ident(name)} IS #{@admin.escape_literal(tag)}")
     end
 
     def configure(root)

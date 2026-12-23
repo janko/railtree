@@ -160,8 +160,10 @@ queue_name = "shop_#{tree}_default"</code></pre>
         <h3>Reproduce a bug with existing records</h3>
         <p>Choose a <a href="#postgresql-cloning">development clone</a> to start with the cart and coupons from your main checkout. Subsequent edits stay local. Uploaded files and external accounts need separate handling.</p>
         <h3>Reuse clean sample data</h3>
-        <p>For a large PostgreSQL schema or slow, repeatable seeds, <a href="https://github.com/justinko/railtree#reuse-clean-seeds">build a seeded template</a>. The first checkout builds it. Later checkouts copy it without reading your main database.</p>
+        <p>For a large PostgreSQL schema or slow, repeatable seeds, <a href="https://github.com/justinko/railtree#reuse-clean-seeds">build a seeded template</a>. New checkouts with matching inputs can copy it across branches without reading your main database.</p>
         <pre class="snippet"><code>database_strategy: seeded</code></pre>
+        <p>Railtree keeps up to three templates per repository, app name and PostgreSQL cluster. A fourth fingerprint replaces the least recently used template. Allow space for all three, a temporary replacement and a full copy per checkout.</p>
+        <p>Run <code>bin/worktree template:status</code> to check the current fingerprint and cache usage. Use <code>template:refresh</code> to rebuild that fingerprint or <code>template:remove</code> to clear all verified templates.</p>
         <h3>Trying to speed up setup?</h3>
         <p>Time a new checkout for each option. Check whether loading the schema, running seeds, or another step takes the most time. Repeating setup in an existing worktree skips the initial copy.</p>
         <pre class="snippet"><code>time bin/worktree --skip-server</code></pre>

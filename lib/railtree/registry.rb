@@ -44,6 +44,17 @@ module Railtree
       end
     end
 
+    # A one-time override can leave a copy in a normally fresh checkout.
+    def copied_primary?
+      locked do |entries|
+        entry = entries[@root]
+        next true if entry && Registry.primary_clone?(entry)
+        marker = @tree.git_path(@marker)
+        next false if missing?(marker)
+        read_instance(marker, @root).start_with?(CLONE_PREFIX)
+      end
+    end
+
     # A reset may be requested without opting in to pruning. Verify the
     # current checkout throughout, including any prior registration.
     def reset
@@ -161,6 +172,13 @@ module Railtree
           (entry["instance"] == checkout["instance"] || entry["instance"] == CLONE_PREFIX + checkout["instance"])
       end
 
+      def read_instance(marker, path)
+        unless File.file?(marker) && !File.symlink?(marker) && valid_instance?(instance = File.read(marker))
+          raise Error, "Cannot verify checkout instance for #{path}"
+        end
+        instance
+      end
+
       def valid_instance?(value)
         value.is_a?(String) && UUID.match?(value.delete_prefix(CLONE_PREFIX))
       end
@@ -243,10 +261,7 @@ module Railtree
           if register && missing?(marker)
             File.atomic_write(marker) { |file| file.write(SecureRandom.uuid) }
           end
-          unless File.file?(marker) && !File.symlink?(marker) && valid_instance?(instance = File.read(marker))
-            raise Error, "Cannot verify checkout instance for #{path}"
-          end
-          live[path] = { "instance" => instance, "identity" => tree.identity }
+          live[path] = { "instance" => read_instance(marker, path), "identity" => tree.identity }
         end
         [ paths, live ]
       end

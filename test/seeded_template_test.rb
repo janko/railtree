@@ -212,6 +212,23 @@ class SeededTemplateTest < Minitest::Test
     assert_equal ["local"], tokens(@source)
   end
 
+  def test_fresh_reset_after_one_time_copy_honors_cleanup_then_clears_clone_protection
+    path = File.join(@linked, "config/worktree.yml")
+    File.write(path, File.read(path).sub("database_strategy: seeded", "database_strategy: fresh"))
+    env = { "CALLBACK" => "yes", "PREPARE_CLONE" => "yes" }
+    run_ok(@linked, "--database-strategy=seeded", "--skip-server", env:)
+    out, status = run_app(@linked, "--reset", "--skip-server", env: env.merge("CALLBACK" => "fail"))
+    refute status.success?, out
+    assert_includes out, "callback failed"
+    assert_equal ["detached"], tokens(@target)
+
+    run_ok(@linked, "--reset", "--skip-server", env:)
+    assert_equal ["seeded"], tokens(@target)
+    run_ok(@linked, "archive", env: { "CALLBACK" => "yes" })
+    refute_includes names, @target
+    assert_includes names, @template
+  end
+
   def test_reset_without_pruning_checks_cleanup_and_does_not_enroll_the_checkout
     path = File.join(@linked, "config/worktree.yml")
     File.write(path, File.read(path).sub("prune: true", "prune: false"))

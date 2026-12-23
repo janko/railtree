@@ -46,7 +46,6 @@ module Railtree
 
       Dir.chdir(root) do
         @config = Config.load(root, strategy:)
-        @copy_reset = reset && (config.copy? || (strategy && Config.load(root).copy?))
         @worktree = GitWorktree.new(root)
         if strategy || template
           raise Error, "Database strategies require a linked development checkout" unless linked_development?
@@ -64,7 +63,7 @@ module Railtree
         summary = $stdout
         $stdout = $stderr if agent_hook
 
-        with_checkout_lock(action) do
+        with_checkout_lock(action, reset:) do
           return if agent_hook && !needs_agent_setup?
           link_files if development?
           if action
@@ -112,8 +111,8 @@ module Railtree
       end
 
       # Do not hold the shared registry lock during migrations or seeding.
-      def with_checkout_lock(action)
-        lock_setup = !action && (config.prune? || config.copy? || @copy_reset)
+      def with_checkout_lock(action, reset:)
+        lock_setup = !action && (config.prune? || config.copy? || reset)
         return yield unless linked_development? && (action == "archive" || lock_setup)
 
         File.open(worktree.git_path("#{config.name}-setup.lock"), "a") do |lock|
@@ -139,6 +138,11 @@ module Railtree
         elsif !success
           raise Error, "Worktree #{action} failed"
         end
+      end
+
+      def copied_primary?
+        require_relative "registry"
+        Registry.new(worktree, config).copied_primary?
       end
 
       def copy_environment
@@ -168,7 +172,7 @@ module Railtree
           command(setup_environment, *config.setup_command, out:)
           Registry.new(worktree, config).verify_setup!(setup_id) if setup_id
         elsif config.database?
-          if linked_development? && (config.copy? || @copy_reset)
+          if linked_development? && (config.copy? || (reset && copied_primary?))
             FileUtils.rm_f(marker_path) if reset
             tasks = []
             tasks << "railtree:reset" if reset

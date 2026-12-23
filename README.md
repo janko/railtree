@@ -509,8 +509,9 @@ afterward. Raise on failure to retain the databases and registration for retry.
 Make the callback safe to retry and tolerant of older schemas. An interruption after
 the callback but before the first drop can repeat it. The primary is dropped first.
 If it is already absent, cleanup skips the callback and verifies any remaining databases.
-This hook runs during worktree cleanup and copy strategy resets. Ordinary Rails
-database tasks and fresh resets keep their existing behavior.
+This hook runs during worktree cleanup and when resetting a copy, including
+one created by a one-time override. Ordinary Rails database tasks and resets
+of fresh databases keep their existing behavior.
 
 ### Safety and troubleshooting
 

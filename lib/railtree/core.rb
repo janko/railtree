@@ -15,7 +15,8 @@ module Railtree
   class << self
     def config
       @config ||= if File.file?(Rails.root.join(Config::FILE))
-        Config.load(Rails.root.to_s)
+        override = ENV["RAILTREE_DATABASE_STRATEGY"] if ENV["RAILTREE_SETUP"] && ENV["RAILTREE_SETUP"] == identity
+        Config.load(Rails.root.to_s, strategy: override)
       else
         # Lets the app boot so the install generator can write the file.
         name = (Rails.application.class.module_parent_name || Rails.application.class.name).underscore

@@ -26,7 +26,7 @@ class InstallGeneratorTest < Minitest::Test
     assert_equal "/log/*\n", File.read(file(".gitignore"))
     refute_includes File.read(file(".claude/settings.json")), "hooks"
     refute YAML.safe_load_file(file("config/worktree.yml")).key?("portless")
-    refute YAML.safe_load_file(file("config/worktree.yml")).key?("clone_databases")
+    refute YAML.safe_load_file(file("config/worktree.yml")).key?("database_strategy")
     File.write(file("bin/worktree"), "custom setup")
     File.write(file("config/worktree.yml"), "name: saved")
     generate("--force")
@@ -34,10 +34,18 @@ class InstallGeneratorTest < Minitest::Test
     assert_equal "name: saved", File.read(file("config/worktree.yml"))
   end
 
-  def test_clone_opts_into_primary_without_pruning
-    generate("--clone")
+  def test_seeded_installs_without_enabling_pruning_or_an_extra_seed_pass
+    generate("--database-strategy=seeded")
     settings = YAML.safe_load_file(file("config/worktree.yml"))
-    assert_equal ["primary"], settings.fetch("clone_databases")
+    assert_equal "seeded", settings.fetch("database_strategy")
+    refute settings.key?("prune")
+    refute settings.key?("seed")
+  end
+
+  def test_clone_opts_into_primary_without_pruning
+    generate("--database-strategy=clone")
+    settings = YAML.safe_load_file(file("config/worktree.yml"))
+    assert_equal "clone", settings.fetch("database_strategy")
     refute settings.key?("prune")
     refute settings.key?("database")
   end
@@ -64,7 +72,7 @@ class InstallGeneratorTest < Minitest::Test
       "development" => { "adapter" => "postgresql", "database" => "my_app_development", "host" => "localhost" }
     }
     FileUtils.mkdir_p(file("config"))
-    [ "database: false", "setup_command: [bin/custom]", "clone_databases: [analytics]" ].each do |setting|
+    [ "database: false", "setup_command: [bin/custom]", "database_strategy: seeded" ].each do |setting|
       saved = "name: my_app\n#{setting}\n"
       File.write(file("config/worktree.yml"), saved)
       refute_includes generate.first, "PostgreSQL detected"

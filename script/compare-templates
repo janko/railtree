@@ -1,0 +1,62 @@
+#!/usr/bin/env ruby
+# Run from the source checkout. Uses the test suite's isolated PostgreSQL server.
+require "securerandom"
+require_relative "../test/test_helper"
+require "railtree/registry"
+require_relative "../test/support/postgresql"
+
+class SetupComparison < Minitest::Test
+  include RepositoryFixture
+  include PostgreSQL
+
+  def test_starting_data
+    count = Integer(ENV.fetch("SAMPLES", "3"))
+    tables = Integer(ENV.fetch("TABLES", "12"))
+    records = Integer(ENV.fetch("RECORDS", "200"))
+    raise ArgumentError unless count.positive? && tables.positive? && records.positive?
+
+    configure(@main, tables, records)
+    run_ok(@main, "--skip-server")
+    puts "\nstrategy,run,seconds,records"
+    count.times do |i|
+      %w[fresh seeded clone].rotate(i).each do |mode|
+        root = File.join(@directory, "#{mode}-#{i}")
+        git(@main, "worktree", "add", "--quiet", "--detach", root)
+        write_app(root)
+        configure(root, tables, records)
+        unless mode == "fresh"
+          File.open(File.join(root, "config/worktree.yml"), "a") do |file|
+            file.puts "database_strategy: #{mode}"
+          end
+        end
+        start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        output = run_ok(root, "--skip-server")
+        elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - start
+        target = database("development", Railtree::GitWorktree.new(root))
+        rows = connection(target) { |db| db.exec("SELECT count(*) FROM resources").getvalue(0, 0).to_i }
+        assert_equal records, rows
+        if mode == "seeded"
+          assert_equal i.zero?, output.include?("Built #{mode} template")
+        end
+        puts [mode, i + 1, elapsed.round(3), rows].join(",")
+      end
+    end
+  end
+
+  private
+    def configure(root, tables, records)
+      File.write(File.join(root, "db/schema.rb"), <<~SCHEMA)
+        ActiveRecord::Schema[8.0].define do
+          create_table(:resources) { |t| t.string :token, index: true }
+          #{tables - 1}.times do |n|
+            create_table("shelves_\#{n}") { |t| t.string :code, index: true }
+          end
+        end
+      SCHEMA
+      File.write(File.join(root, "db/seeds.rb"), <<~SEED)
+        if Rails.env.development?
+          #{records}.times { |i| Resource.create!(token: "book-\#{i}") }
+        end
+      SEED
+    end
+end

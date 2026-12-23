@@ -1,4 +1,5 @@
 require "yaml"
+require "pathname"
 
 module Railtree
   # Settings shared by the bin scripts and the Railtie. Plain YAML so setup can read it before
@@ -7,14 +8,22 @@ module Railtree
     FILE = "config/worktree.yml"
     MASTER_KEY = "config/master.key"
 
-    attr_reader :clone_databases
+    STRATEGIES = %w[fresh clone seeded].freeze
+
+    attr_reader :database_strategy, :clone_roles, :seed_dependencies, :template_max_age
     attr_reader :root, :name, :databases, :link_files, :notes, :external_databases, :setup_command, :server_command
 
-    def self.load(root)
+    def self.load(root, strategy: nil)
       path = File.join(root, FILE)
       raise Error, "Missing #{FILE}. Run bin/rails generate railtree:install." unless File.file?(path)
 
-      new(root, YAML.safe_load_file(path) || {})
+      settings = YAML.safe_load_file(path) || {}
+      config = new(root, settings)
+      return config unless strategy && strategy != config.database_strategy
+
+      # Options only apply to the strategy they were declared with.
+      settings = settings.except("clone_roles", "seed_dependencies", "template_max_age")
+      new(root, settings.merge("database_strategy" => strategy))
     end
 
     def initialize(root, settings = {})
@@ -38,18 +47,8 @@ module Railtree
       @seed = settings.fetch("seed", false)
       @prune = settings["prune"] == true
       raise Error, "Pruning requires Railtree database isolation" if @prune && !@database
-      @clone_databases = settings.fetch("clone_databases", [])
-      unless @clone_databases.is_a?(Array) && @clone_databases.all? { |role| role.is_a?(String) && role.match?(/\A[a-z0-9_]+\z/) }
-        raise Error, "Use a list of development roles for clone_databases, e.g. [primary]."
-      end
-      if clone_databases.any?
-        raise Error, "Cloning requires Railtree database isolation" unless database?
-        raise Error, "Cannot combine clone_databases with setup_command" if setup_command
-        raise Error, "Cannot clone external databases" if (clone_databases & external_databases).any?
-        if prune? && (clone_databases - ["primary"] - databases).any?
-          raise Error, "List additional cloned roles in databases when pruning is enabled"
-        end
-      end
+      configure_strategy(settings)
+      configure_template(settings)
       @notes = Array(settings.fetch("notes", []))
     end
 
@@ -61,6 +60,7 @@ module Railtree
     def require_master_key? = @require_master_key
     def seed? = @seed
     def prune? = @prune
+    def copy? = !clone_roles.empty?
     def database? = @database
     def portless? = @portless
 
@@ -79,5 +79,49 @@ module Railtree
     def database(environment, role = nil, identity: nil)
       [ name, identity, environment, (role.to_s unless role.nil? || role.to_s == "primary") ].compact.join("_")
     end
+
+    private
+      def configure_strategy(settings)
+        if settings.key?("clone_databases")
+          raise Error, "Replace clone_databases with database_strategy: clone and clone_roles in #{FILE}."
+        end
+        @database_strategy = settings.fetch("database_strategy", "fresh")
+        raise Error, "Choose database_strategy: fresh, clone or seeded" unless STRATEGIES.include?(database_strategy)
+        @clone_roles = settings.fetch("clone_roles", ["primary"])
+        if settings.key?("clone_roles") && database_strategy != "clone"
+          raise Error, "clone_roles requires database_strategy: clone"
+        end
+        unless clone_roles.is_a?(Array) && clone_roles.any? && clone_roles.all? { |role| role.is_a?(String) && role.match?(/\A[a-z0-9_]+\z/) }
+          raise Error, "Use a list of development roles for clone_roles, e.g. [primary]."
+        end
+        @clone_roles = [] if database_strategy == "fresh"
+        if clone_roles.any?
+          raise Error, "Cloning requires Railtree database isolation" unless database?
+          raise Error, "Cannot combine database copying with setup_command" if setup_command
+          raise Error, "Cannot clone external databases" if (clone_roles & external_databases).any?
+          if prune? && (clone_roles - ["primary"] - databases).any?
+            raise Error, "List additional cloned roles in databases when pruning is enabled"
+          end
+        end
+      end
+
+      def configure_template(settings)
+        if database_strategy != "seeded" && (settings.key?("seed_dependencies") || settings.key?("template_max_age"))
+          raise Error, "seed_dependencies and template_max_age require database_strategy: seeded"
+        end
+        @seed_dependencies = settings.fetch("seed_dependencies", [])
+        unless seed_dependencies.is_a?(Array) && seed_dependencies.all? { |path| valid_input?(path) }
+          raise Error, "List seed_dependencies as file or directory paths"
+        end
+        @template_max_age = settings["template_max_age"]
+        if !template_max_age.nil? && !/\A[1-9]\d*[smhd]\z/.match?(template_max_age.to_s)
+          raise Error, "Use a positive template_max_age such as 12h or 7d"
+        end
+      end
+
+      def valid_input?(path)
+        path.is_a?(String) && !path.empty? && Pathname(path).relative? &&
+          (Pathname(path).each_filename.to_a & %w[. .. .git]).empty?
+      end
   end
 end

@@ -44,6 +44,34 @@ module Railtree
       end
     end
 
+    # A one-time override can leave a copy in a normally fresh checkout.
+    def copied_primary?
+      locked do |entries|
+        entry = entries[@root]
+        next true if entry && Registry.primary_clone?(entry)
+        marker = @tree.git_path(@marker)
+        next false if missing?(marker)
+        read_instance(marker, @root).start_with?(CLONE_PREFIX)
+      end
+    end
+
+    # A reset may be requested without opting in to pruning. Verify the
+    # current checkout throughout, including any prior registration.
+    def reset
+      locked do |entries|
+        _, live = inventory(register: true)
+        checkout = live.fetch(@root)
+        registered = entries[@root]
+        entry = registered || checkout
+        verify = -> { verify!(@root, entry, checkout, "archive", registered:) }
+        verify.call
+        yield entry, verify
+        verify.call
+
+        clear_clone_protection(entries, entry)
+      end
+    end
+
     # Discovery records the checkout identity and UUID. Only setup inside
     # that same instance can bind it to a PostgreSQL cluster.
     def record_setup(server, roles, setup_id: nil)
@@ -107,7 +135,11 @@ module Railtree
 
           # Orca may archive again before removing the checkout. Keep its
           # verified cluster and roles until prune confirms removal.
-          next if action == "archive"
+          if action == "archive"
+            verify.call
+            clear_clone_protection(entries, entry)
+            next
+          end
 
           if path == @root && action == "prepare"
             entries[path] = live.fetch(path)
@@ -121,6 +153,19 @@ module Railtree
     end
 
     private
+      # Only after verified removal. Write the marker first so a retry can
+      # recognize a still-prefixed registration after an interruption.
+      def clear_clone_protection(entries, entry)
+        return unless Registry.primary_clone?(entry)
+
+        instance = entry.fetch("instance").delete_prefix(CLONE_PREFIX)
+        File.atomic_write(@tree.git_path(@marker)) { |file| file.write(instance) }
+        if entries.key?(@root)
+          entry["instance"] = instance
+          save(entries)
+        end
+      end
+
       def locked
         File.open("#{@file}.lock", "a") do |lock|
           raise Error, "Cannot lock worktree registry" unless lock.flock(File::LOCK_EX)
@@ -133,6 +178,13 @@ module Railtree
         # still refers to the original instance, never a replacement checkout.
         checkout && entry["identity"] == checkout["identity"] &&
           (entry["instance"] == checkout["instance"] || entry["instance"] == CLONE_PREFIX + checkout["instance"])
+      end
+
+      def read_instance(marker, path)
+        unless File.file?(marker) && !File.symlink?(marker) && valid_instance?(instance = File.read(marker))
+          raise Error, "Cannot verify checkout instance for #{path}"
+        end
+        instance
       end
 
       def valid_instance?(value)
@@ -217,17 +269,14 @@ module Railtree
           if register && missing?(marker)
             File.atomic_write(marker) { |file| file.write(SecureRandom.uuid) }
           end
-          unless File.file?(marker) && !File.symlink?(marker) && valid_instance?(instance = File.read(marker))
-            raise Error, "Cannot verify checkout instance for #{path}"
-          end
-          live[path] = { "instance" => instance, "identity" => tree.identity }
+          live[path] = { "instance" => read_instance(marker, path), "identity" => tree.identity }
         end
         [ paths, live ]
       end
 
-      def verify!(path, entry, checkout, action)
+      def verify!(path, entry, checkout, action, registered: entry)
         paths, live = inventory
-        raise Error, "Registration changed for #{path}" unless read[path] == entry
+        raise Error, "Registration changed for #{path}" unless read[path] == registered
         instance = entry.fetch("instance").delete_prefix(CLONE_PREFIX)
         if paths.any? { |other| other != path && GitWorktree.identity_for(other) == entry["identity"] } ||
             live.any? { |other, record| other != path && record["instance"].delete_prefix(CLONE_PREFIX) == instance }

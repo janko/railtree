@@ -34,7 +34,7 @@ module Railtree
           target = isolated_name(db, env, role)
           # Custom names can produce the same isolated name as a conventional
           # one. Check the original before replacing it, allowing Railtree.database.
-          if env == "development" && @config.clone_databases.include?(role) && ENV["RAILTREE_SETUP"] == @tree.identity
+          if env == "development" && @config.clone_roles.include?(role) && ENV["RAILTREE_SETUP"] == @tree.identity
             conventional = @config.database(env, role)
             unless source == conventional || source == @config.database(env, role, identity: @tree.identity)
               raise Error, "Cloning development.#{role} requires the conventional source #{conventional}. Check name in #{Config::FILE}."

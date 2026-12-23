@@ -117,11 +117,28 @@ source, be able to create databases, connect to `postgres`, and read
 and `setup_command` are incompatible with cloning selected roles.
 
 Pruning is optional. With `prune: true`, include additional cloned roles in
-`databases` as well. A primary clone can't be combined with `before_database_drop`
-because that callback could release resources belonging to the main checkout.
-Cleanup blocks the callback if either the worktree registration or the database
-metadata identifies a cloned primary. This also protects copies when branches
-use different schema search paths. Disable the callback before cleaning up such a copy.
+`databases` as well. If your application uses `before_database_drop`, provide
+`prepare_primary_clone` to detach resources owned by the source. For example,
+if your callback releases sandboxes by ID, clear those IDs in the copy:
+
+```ruby
+# config/environments/development.rb
+config.railtree.prepare_primary_clone = ->(connection) {
+  connection.execute("UPDATE previews SET sandbox_id = NULL")
+}
+config.railtree.before_database_drop = -> { Preview.release_sandboxes! }
+```
+
+The hook runs once on the verified temporary primary, before renaming it or
+running migrations. Use the supplied connection and the source schema. Avoid
+model callbacks and external side effects. Remove every reference that could
+let the copy act on shared resources, including credentials and queued work.
+Raise or return `false` to discard the copy and stop setup.
+
+Cleanup checks the registration and Rails metadata. It refuses to run a
+callback on a clone unless preparation succeeded for this database and schema
+search path and the cleanup branch also defines the hook. Adding a hook later
+does not authorize cleanup of an unprepared copy.
 
 Upgrade branches that run cleanup to Railtree 0.2.0 or later before cloning
 the primary. Railtree marks the checkout and any existing registration before

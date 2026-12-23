@@ -62,8 +62,10 @@ module Railtree
         if @managed && configs.any? { |db| db.env_name == "development" && db != role && db.database_tasks? && db.seeds? }
           raise Error, "Seeded templates require seeding only the development primary"
         end
-        if !operation && options&.before_database_drop && !options.prepare_primary_clone
-          raise Error, "Seeded copies require prepare_primary_clone when before_database_drop is configured"
+        if !operation && options&.before_database_drop && !options.prepare_primary_clone &&
+            options.seeded_template_safe_to_copy != true
+          raise Error, "Seeded copies with before_database_drop require prepare_primary_clone. " \
+            "Set config.railtree.seeded_template_safe_to_copy = true only if seeds have no shared resource references."
         end
         role
       end
@@ -251,7 +253,7 @@ module Railtree
               raise Error, "Template restore failed"
             end
           end
-          mark_copy(metadata, db, @target, oid, @name, primary: true)
+          mark_copy(metadata, db, @target, oid, @name, primary: true, seeded: true)
         end
       end
   end

@@ -133,8 +133,23 @@ connections, start jobs, or call external services. Do that work separately.
 To provision each checkout, set `seed: true` and put **only reusable records**
 in `db/railtree_seeds.rb`. Railtree uses that file to build the template and
 runs the ordinary `db:seed` on each checkout setup. Make that step idempotent.
-If using `before_database_drop`, provide `prepare_primary_clone` for both copy
-strategies. It runs against each new temporary copy before publication.
+
+If you use `before_database_drop`, check whether the reusable records refer
+to any shared resources. For example, a book catalog with titles and authors
+can be copied safely if cleanup only removes cover images uploaded after
+setup. In that case you can declare the template safe to copy without a
+preparation hook.
+
+```ruby
+# config/environments/development.rb
+config.railtree.seeded_template_safe_to_copy = true
+```
+
+This is an explicit promise by the app. Railtree cannot inspect what your
+cleanup code deletes. If the template includes shared storage keys or other
+external references, use [`prepare_primary_clone`](#clone-development-data-from-postgresql)
+to detach them. A configured hook always runs and its failure stops setup.
+The declaration never applies to a copy of the main database.
 
 One template per repository, application name and cluster is shared across
 branches. Changes to the schema, migrations, `db/seeds.rb`, files under
@@ -313,10 +328,12 @@ every reference that could let the copy act on shared resources, including
 references in queued work. Raise or return `false` to discard the copy and
 stop setup.
 
-Cleanup checks the registration and Rails metadata. It refuses to run a
-callback on a clone unless preparation succeeded for this database and schema
-search path and the cleanup branch also defines the hook. Adding a hook later
-does not authorize cleanup of an unprepared copy.
+Cleanup checks the registration and Rails metadata for this database and
+schema search path. For a copy prepared by a hook, the cleanup branch must
+also define that hook. For a [seeded copy](#reuse-clean-seeds) made under
+`seeded_template_safe_to_copy = true` without a hook, the cleanup branch must
+also declare the template safe. Adding either setting later cannot authorize
+cleanup of a previously unprepared copy.
 
 Upgrade branches that run cleanup to Railtree 0.2.0 or later before cloning
 the primary. Railtree marks the checkout and any existing registration before

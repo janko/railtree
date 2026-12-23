@@ -118,8 +118,7 @@ module Railtree
           verify_environment!(@primary, oid) do |metadata, connection|
             # The cleanup branch may see a different schema's metadata table.
             if cloned_primary || metadata[:railtree_cloned_from]
-              unless Rails.application.config.railtree.prepare_primary_clone && metadata[:railtree_cloned_from] &&
-                  metadata[:railtree_prepared_primary] == preparation_stamp(connection, @primary, oid)
+              unless prepared_primary?(metadata, connection, oid)
                 raise Error, "Cannot run before_database_drop on cloned primary #{@primary}. Cannot verify clone preparation."
               end
             end
@@ -148,6 +147,19 @@ module Railtree
     end
 
     private
+      # Check the authorization recorded on this copy, even if the checkout
+      # has since switched strategies or the template has been removed.
+      def prepared_primary?(metadata, connection, oid)
+        source = metadata[:railtree_cloned_from]
+        return false unless source
+
+        options = Rails.application.config.railtree
+        stamp = preparation_stamp(connection, @primary, oid)
+        recorded = metadata[:railtree_prepared_primary]
+        (options.prepare_primary_clone && recorded == stamp) ||
+          (options.seeded_template_safe_to_copy == true && recorded == "seeded:#{source}:#{stamp}")
+      end
+
       def invoke_callback(callback)
         reset_models
         callback.call

@@ -164,6 +164,77 @@ class SeededTemplateTest < Minitest::Test
     assert_includes names, @template
   end
 
+  def test_explicitly_safe_seeds_allow_cleanup_without_a_hook
+    env = { "CALLBACK" => "yes", "SAFE_SEEDS" => "yes" }
+    run_ok(@linked, "--skip-server", env:)
+    assert_equal ["seeded"], tokens(@target)
+    run_ok(@linked, "--reset", "--skip-server", env:)
+    assert_equal "setup\nseeded\nsetup\n", File.read(@events)
+    remove_linked
+
+    out, status = run_app(@main, "prune", env: { "CALLBACK" => "yes", "PREPARE_CLONE" => "yes" })
+    refute status.success?, out
+    assert_includes out, "Cannot run before_database_drop"
+    assert_equal ["seeded"], tokens(@target)
+    run_ok(@main, "prune", env:)
+    assert_equal "setup\nseeded\nsetup\nseeded\n", File.read(@events)
+    refute_includes names, @target
+    assert_includes names, @template
+  end
+
+  def test_safe_seeds_require_the_original_template_source
+    env = { "CALLBACK" => "yes", "SAFE_SEEDS" => "yes" }
+    run_ok(@linked, "--skip-server", env:)
+    connection(@target) do |db|
+      db.exec_params("UPDATE ar_internal_metadata SET value = $1 WHERE key = 'railtree_cloned_from'", [@source])
+    end
+    out, status = run_app(@linked, "archive", env:)
+    refute status.success?, out
+    assert_includes out, "Cannot run before_database_drop"
+    assert_equal "setup\n", File.read(@events)
+    assert_equal ["seeded"], tokens(@target)
+  end
+
+  def test_safe_seeds_require_explicit_opt_in_at_copy_time
+    env = { "CALLBACK" => "yes", "SAFE_SEEDS" => "yes" }
+    out, status = run_app(@linked, "--skip-server", env: env.merge("SAFE_SEEDS" => "true"))
+    refute status.success?, out
+    assert_includes out, "prepare_primary_clone"
+    run_ok(@linked, "--skip-server")
+    out, status = run_app(@linked, "archive", env:)
+    refute status.success?, out
+    assert_includes out, "Cannot run before_database_drop"
+    assert_equal ["seeded"], tokens(@target)
+  end
+
+  def test_safe_seeds_do_not_authorize_main_clones
+    env = { "CALLBACK" => "yes", "SAFE_SEEDS" => "yes" }
+    create(@source, token: "shared")
+    out, status = run_app(@linked, "--database-strategy=clone", "--skip-server", env:)
+    refute status.success?, out
+    assert_includes out, "prepare_primary_clone"
+    refute_includes names, @target
+    run_ok(@linked, "--database-strategy=clone", "--skip-server", env: { "SAFE_SEEDS" => "yes" })
+    out, status = run_app(@linked, "archive", env:)
+    refute status.success?, out
+    assert_includes out, "Cannot run before_database_drop"
+    assert_equal ["shared"], tokens(@target)
+    assert_equal ["shared"], tokens(@source)
+  end
+
+  def test_safe_seeds_do_not_bypass_a_configured_preparation_hook
+    env = { "CALLBACK" => "yes", "SAFE_SEEDS" => "yes", "PREPARE_CLONE" => "reject" }
+    out, status = run_app(@linked, "--skip-server", env:)
+    refute status.success?, out
+    assert_includes out, "prepare_primary_clone failed"
+    refute_includes names, @target
+    run_ok(@linked, "--skip-server", env: env.merge("PREPARE_CLONE" => "yes"))
+    assert_equal ["detached"], tokens(@target)
+    out, status = run_app(@linked, "archive", env: env.except("PREPARE_CLONE"))
+    refute status.success?, out
+    assert_includes out, "Cannot run before_database_drop"
+  end
+
   def test_seeded_modes_reject_unsafe_settings
     assert_raises(Railtree::Error) do
       Railtree::Config.new(@main, "name" => @app, "database_strategy" => "seeded", "clone_roles" => ["queue"])

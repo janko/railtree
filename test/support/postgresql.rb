@@ -154,6 +154,7 @@ module PostgreSQL
         config.eager_load = false
         config.logger = Logger.new(nil)
         config.railtree.urls = false
+        config.railtree.seeded_template_safe_to_copy = ENV["SAFE_SEEDS"] == "yes" ? true : ENV["SAFE_SEEDS"]
         if ENV["PREPARE_CLONE"]
           config.railtree.prepare_primary_clone = ->(connection) {
             connection.execute("UPDATE resources SET token = 'detached'")

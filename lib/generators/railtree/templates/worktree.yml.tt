@@ -6,8 +6,8 @@ database: false
 <% if options[:portless] -%>
 portless: true
 <% end -%>
-<% if options[:clone] -%>
-clone_databases: [primary]
+<% if options[:database_strategy] != "fresh" -%>
+database_strategy: <%= options[:database_strategy] %>
 <% end -%>
 <% if options[:prune] -%>
 prune: true

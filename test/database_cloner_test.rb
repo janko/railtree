@@ -191,15 +191,14 @@ class DatabaseClonerTest < Minitest::Test
     refute table?(@target, "resources")
   end
 
-  def test_reset_rebuilds_from_schema_instead_of_cloning
+  def test_reset_rebuilds_using_the_selected_strategy
     File.unlink(File.join(@linked, "bin/setup"))
     File.write(File.join(@linked, "db/schema.rb"), "ActiveRecord::Schema[8.0].define { create_table :widgets }")
     File.write(File.join(@linked, "db/seeds.rb"), "")
     create(@source, token: "main")
     create(@target, token: "old")
     run_ok(@linked, "--reset", "--skip-server")
-    assert table?(@target, "widgets")
-    refute table?(@target, "resources")
+    assert_equal "main", token(@target)
     assert_equal "main", token(@source)
   end
 
@@ -348,7 +347,7 @@ class DatabaseClonerTest < Minitest::Test
       File.chmod(0o755, dump)
       assert_failure(/pg_dump or pg_restore failed/, env:)
       File.write(dump, "#!/bin/sh\nkill -INT $PPID\n")
-      assert_failure(/Interrupt|aborted|clone_databases failed/, env:)
+      assert_failure(/Interrupt|aborted|prepare failed/, env:)
       refute_includes names, @target
       assert_empty names.grep(/\Arailtree_clone_/)
       refute File.exist?(Railtree::Setup.marker_path(@tree, config))
@@ -396,7 +395,8 @@ class DatabaseClonerTest < Minitest::Test
         name: #{@app}
         prune: #{prune}
         databases: [queue, cable]
-        clone_databases: [#{roles}]
+        database_strategy: clone
+        clone_roles: [#{roles}]
       YAML
     end
 

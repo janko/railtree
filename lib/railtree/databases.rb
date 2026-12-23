@@ -8,6 +8,19 @@ module Railtree
   class Databases
     include PostgreSQLConnection
 
+    def self.reset!
+      raise Error, "Reset requires a linked development checkout" unless Rails.env.development? && Railtree.current
+      configs = ActiveRecord::Base.configurations
+      roles = configs.configs_for(env_name: "development").map(&:name) - ["primary"]
+      unless configs.configs_for(env_name: "test").map(&:name) == ["primary"]
+        raise Error, "Copy strategy resets require a single test primary"
+      end
+      Registry.new(Railtree.current, Railtree.config).reset do |entry, verify|
+        databases = new(Railtree.identity, roles:, server: entry["server"])
+        databases.drop!(cloned_primary: Registry.primary_clone?(entry), reset: true, &verify)
+      end
+    end
+
     def self.run(action)
       raise Error, "Worktree cleanup requires development" unless Rails.env.development?
       registry = Registry.new(GitWorktree.new(Rails.root), Railtree.config)
@@ -83,12 +96,12 @@ module Railtree
       end
     end
 
-    def drop!(cloned_primary: false)
+    def drop!(cloned_primary: false, reset: false)
       raise Error, "Worktree cleanup requires development" unless Rails.env.development?
       original = ActiveRecord::Base.connection_db_config
       @config = original.configuration_hash
       verify_configuration!
-      raise Error, "No recorded PostgreSQL server" unless @server
+      raise Error, "No recorded PostgreSQL server" unless @server || reset
 
       begin
         remaining = inventory

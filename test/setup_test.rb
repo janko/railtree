@@ -19,10 +19,10 @@ class SetupTest < Minitest::Test
 
   def test_cloning_only_runs_for_normal_linked_development_setup
     [ @main, @linked ].each do |dir|
-      prepare(dir, "clone_databases" => ["primary"], "portless" => false)
+      prepare(dir, "database_strategy" => "clone", "portless" => false)
       output, status = run_script(dir, "worktree", "--skip-server")
       assert status.success?, output
-      expected = dir == @linked ? ["rails railtree:clone_databases", "setup --skip-server", "rails db:prepare"] : ["setup --skip-server"]
+      expected = dir == @linked ? ["rails railtree:prepare", "setup --skip-server", "rails db:prepare"] : ["setup --skip-server"]
       assert_equal expected, calls(dir)
     end
     File.delete(File.join(@linked, "calls"))
@@ -31,11 +31,28 @@ class SetupTest < Minitest::Test
     assert_equal ["setup --skip-server"], calls(@linked)
   end
 
+  def test_strategy_and_maintenance_guards
+    prepare(@linked, "database_strategy" => "seeded")
+    prepare(@main, "database_strategy" => "seeded")
+    [ [@main, "template:refresh"], [@main, "--database-strategy=clone"],
+      [@linked, "--database-strategy=missing"], [@linked, "template:forget"],
+      [@linked, "template:remove", "--reset"],
+      [@linked, "--database-strategy=clone", "--database-strategy=fresh"] ].each do |dir, *args|
+      output, status = run_script(dir, "worktree", *args)
+      refute status.success?, output
+      refute File.exist?(File.join(dir, "calls"))
+    end
+    prepare(@linked, "clone_databases" => ["primary"])
+    output, status = run_script(@linked, "worktree", "--skip-server")
+    refute status.success?
+    assert_match(/database_strategy: clone and clone_roles/, output)
+  end
+
   def test_incompatible_cloning_settings_are_rejected
-    settings = { "name" => "app", "clone_databases" => ["primary"] }
+    settings = { "name" => "app", "database_strategy" => "clone" }
     [ { "database" => false }, { "setup_command" => ["bin/custom"] }, { "external_databases" => ["primary"] },
-      { "prune" => true, "clone_databases" => ["queue"] }, { "clone_databases" => true },
-      { "clone_databases" => [""] } ].each do |override|
+      { "prune" => true, "clone_roles" => ["queue"] }, { "clone_roles" => true },
+      { "clone_roles" => [""] } ].each do |override|
       assert_raises(Railtree::Error) { Railtree::Config.new(@linked, settings.merge(override)) }
     end
   end

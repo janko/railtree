@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Choose fresh setup, a main checkout clone or a reusable seeded PostgreSQL
+  template with `database_strategy`. Override it per setup with
+  `--database-strategy`. Resets rebuild using the selected strategy.
+- Replace `clone_databases` with `database_strategy: clone` and `clone_roles`.
+  Use `--database-strategy=clone` in place of the installer’s `--clone`.
+- Inspect, refresh and remove seeded templates independently of worktrees.
+
 ## 0.2.1
 
 - Allow primary cloning with a cleanup callback when the application detaches

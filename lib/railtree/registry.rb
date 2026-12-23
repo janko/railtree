@@ -44,6 +44,32 @@ module Railtree
       end
     end
 
+    # A reset may be requested without opting in to pruning. Verify the
+    # current checkout throughout, including any prior registration.
+    def reset
+      locked do |entries|
+        _, live = inventory(register: true)
+        checkout = live.fetch(@root)
+        registered = entries[@root]
+        entry = registered || checkout
+        verify = -> { verify!(@root, entry, checkout, "archive", registered:) }
+        verify.call
+        yield entry, verify
+        verify.call
+
+        # No copied rows remain. A fresh rebuild must not inherit the
+        # protection belonging to the previous database.
+        if Registry.primary_clone?(entry)
+          instance = entry.fetch("instance").delete_prefix(CLONE_PREFIX)
+          File.atomic_write(@tree.git_path(@marker)) { |file| file.write(instance) }
+          if registered
+            registered["instance"] = instance
+            save(entries)
+          end
+        end
+      end
+    end
+
     # Discovery records the checkout identity and UUID. Only setup inside
     # that same instance can bind it to a PostgreSQL cluster.
     def record_setup(server, roles, setup_id: nil)
@@ -225,9 +251,9 @@ module Railtree
         [ paths, live ]
       end
 
-      def verify!(path, entry, checkout, action)
+      def verify!(path, entry, checkout, action, registered: entry)
         paths, live = inventory
-        raise Error, "Registration changed for #{path}" unless read[path] == entry
+        raise Error, "Registration changed for #{path}" unless read[path] == registered
         instance = entry.fetch("instance").delete_prefix(CLONE_PREFIX)
         if paths.any? { |other| other != path && GitWorktree.identity_for(other) == entry["identity"] } ||
             live.any? { |other, record| other != path && record["instance"].delete_prefix(CLONE_PREFIX) == instance }

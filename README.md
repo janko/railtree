@@ -77,15 +77,15 @@ or accounts outside it.
 | --- | --- | --- |
 | A clean slate or today's sample records | Fresh setup | Keep the default. Let Rails prepare the schema and run the app's seeds. |
 | The cart and discount combination that triggered a bug locally | Development clone | Copy only the PostgreSQL writers you need. Check that copied records are safe to use. |
-| A large schema or slow seeds, without your own edits | Fresh setup | Measure where setup spends time before changing it. A development clone includes your edits. |
+| A large schema or slow seeds, without your own edits | Seeded template | Use local PostgreSQL and reusable seed records. Measure the first build and later copies separately. |
 | Several agents creating sample accounts in another service | Fresh setup | Give each checkout a unique external namespace and make provisioning safe to retry. |
 
 ### Start fresh
 
-Leave cloning unconfigured, or set this in `config/worktree.yml`.
+Leave the strategy unconfigured, or set this in `config/worktree.yml`.
 
 ```yaml
-clone_databases: []
+database_strategy: fresh
 ```
 
 A new worktree follows your usual setup. With standard Rails preparation,
@@ -106,7 +106,80 @@ does not duplicate the payment account or authorize another refund. Prefer fresh
 setup if creating or deleting copied records could act on someone else's resources.
 Keep job queues and caches out of the copy.
 
+### Reuse clean seeds
+
+Choose `seeded` when a large schema or a slow catalog import dominates setup
+and every checkout can start with the same sample data. On first install use
+`bin/rails generate railtree:install --database-strategy=seeded`. Otherwise,
+edit `config/worktree.yml`.
+
+```yaml
+database_strategy: seeded
+seed_dependencies: [lib/catalog, data/books.csv] # Optional files or directories
+template_max_age: 7d                            # Optional, no expiry by default
+```
+
+The first linked checkout builds a temporary PostgreSQL database from the
+development primary's Ruby schema dump, applies outstanding migrations, runs
+`db/seeds.rb`, and disables connections to the finished template. It then copies
+that template to the checkout. A warm setup skips the build, even if the main
+app is running. The main database can be absent. Each copy has independent
+rows and sequences. Other writers and tests follow normal Rails setup.
+
+Use the same local PostgreSQL permissions and conventional names as for
+[development clones](#clone-development-data-from-postgresql). Keep seeds
+deterministic and confined to the primary. Seed code can still write to other
+connections, start jobs, or call external services. Do that work separately.
+To provision each checkout, set `seed: true` and put **only reusable records**
+in `db/railtree_seeds.rb`. Railtree uses that file to build the template and
+runs the ordinary `db:seed` on each checkout setup. Make that step idempotent.
+If using `before_database_drop`, provide `prepare_primary_clone` for both copy
+strategies. It runs against each new temporary copy before publication.
+
+One template per repository, application name and cluster is shared across
+branches. Changes to the schema, migrations, `db/seeds.rb`, files under
+`db/seeds/`, the split seed file, `Gemfile.lock`, declared dependencies,
+Rails or PostgreSQL versions, or schema settings cause a rebuild on the next
+missing primary. Specify app-relative inputs for helpers and data outside the
+defaults. Refresh manually for environment changes. Set a positive age in
+seconds, minutes, hours or days (`30s`, `15m`, `12h`, `7d`) to limit reuse.
+A copied timestamp still refers to build time. Choose fresh for data that
+must be current.
+
+Run these in a linked checkout with the seeded strategy enabled.
+
+```sh
+bin/worktree template:status   # missing, current, stale or expired
+bin/worktree template:refresh  # rebuild even when current
+bin/worktree template:remove   # remove the verified template
+```
+
+Concurrent builds serialize. A failed build leaves the previous template
+intact. Archive and prune leave it alone, and template maintenance leaves
+checkout databases alone. Remove it before deleting the repository. Allow
+space for the template, a replacement during refresh, and a full copy per
+checkout. After a forced kill, review any orphaned `railtree_stage_` or
+`railtree_previous_` databases manually.
+
+### Override one checkout
+
+```sh
+bin/worktree --database-strategy=clone --skip-server
+bin/worktree --database-strategy=fresh --skip-server
+```
+
+An override applies to this invocation in a linked development checkout.
+Changing strategies uses that strategy's default options. Ordinary setup
+keeps existing databases. Add `--reset` only to discard the checkout's data
+and rebuild using the selected strategy. A copy strategy checks ownership
+and runs any configured cleanup callback before dropping databases. Resetting
+a copy requires conventional local PostgreSQL names and one test primary.
+
 ### Compare setup time
+
+From a Railtree source checkout, `SAMPLES=3 TABLES=50 RECORDS=500 bundle exec ruby script/compare-templates`
+times a fictional catalog on a disposable server. The first seeded sample
+includes the build. Use your own checkout timings to choose a strategy.
 
 Use a disposable local project with synthetic data. Measure the same revision
 with the same dependencies and services. In each **new linked checkout**, set
@@ -134,19 +207,51 @@ With [PostgreSQL cleanup](#postgresql-cleanup) enabled, archive or prune the
 registered checkout databases when finished. External resources need their own
 cleanup policy.
 
+### Integrate with an existing setup command
+
+If your app already owns database naming and cleanup, call the seeded
+builder directly from a development task after Rails loads the configuration.
+Keep your primary pool established. Validate the checkout suffix independently
+and pass the expected isolated name.
+
+```ruby
+require "railtree/seeded_template"
+
+primary = ActiveRecord::Base.configurations.configs_for(env_name: "development", name: "primary")
+Railtree::SeededTemplate.prepare!(
+  primary: primary,
+  destination: "library_#{Railtree.identity}_development",
+  name: "library",
+  seed_dependencies: ["data/books.csv"]
+)
+```
+
+The caller owns the checkout lock, registration, secondary databases and
+cleanup. Existing destinations are preserved. To include local files, pass
+`artifacts:` with an object implementing `capture(connection, directory)` and
+`restore(connection, directory)`. Capture copies reusable files into an empty
+directory under Git's common directory. Restore gets that generation's
+directory and the temporary copy's connection. Verify files before use, copy
+them independently, and raise or return false to stop publication. Keep restore
+safe to retry. Railtree cannot undo application filesystem writes. Never put
+secrets or user uploads in the shared cache.
+
 ## Clone development data from PostgreSQL
 
 The installer suggests cloning when it detects a compatible local PostgreSQL
 configuration. It checks the app's settings without connecting to the database.
 To start new worktrees with the data in your main checkout, run
-`bin/rails generate railtree:install --clone` on first install. For an existing
+`bin/rails generate railtree:install --database-strategy=clone` on first install. For an existing
 installation, add this setting to `config/worktree.yml`.
 
 ```yaml
-clone_databases: [primary]
+database_strategy: clone
 ```
 
-Choose only the development writers you need, for example `[primary, analytics]`.
+The default is the primary only. To copy additional writers, set
+`clone_roles: [primary, analytics]`. When upgrading, replace the old
+`clone_databases` setting with `database_strategy: clone` and move its list
+to `clone_roles`. Remove an empty list to keep fresh setup.
 Cloning is off by default. Leave queue and cache databases off the list to avoid
 replaying jobs or copying stale entries. Copied rows can still point to shared
 external resources. Railtree leaves uploaded files and Redis data alone.
@@ -155,8 +260,8 @@ In a linked checkout, `bin/worktree` and agent setup hooks copy each missing
 destination before normal setup runs the branch's migrations. For example,
 `myapp_development` becomes `myapp_feature_a1b2c3d4_development`. If the source
 doesn't exist, Rails prepares that role normally. Rerunning setup keeps existing
-databases. Test databases are prepared separately. `--reset` does a clean
-rebuild without cloning. An explicit `seed: true` still runs seeds after setup.
+databases. Test databases are prepared separately. `--reset` rebuilds from the
+selected source. An explicit `seed: true` still runs seeds after setup.
 
 | Source | How Railtree copies it |
 | --- | --- |
@@ -252,7 +357,7 @@ Set options in an existing `config/worktree.yml` directly.
 | `--orca` | Adds `orca.yaml` with a setup hook and, with `--prune`, an archive hook. |
 | `--codex` | Adds a setup command to a new `.codex/environments/environment.toml`. |
 | `--claude` | Adds a session hook to `.claude/settings.json`, creates `.worktreeinclude` if missing, and updates an existing `.gitignore`. |
-| `--clone` | Sets `clone_databases: [primary]` to copy local PostgreSQL development data. |
+| `--database-strategy=STRATEGY` | Choose `fresh` (default), `clone`, or `seeded`. |
 | `--prune` | Enables verified local PostgreSQL cleanup. |
 
 The generated integrations assume the agent runs from the app directory. For repository-level
@@ -404,8 +509,8 @@ afterward. Raise on failure to retain the databases and registration for retry.
 Make the callback safe to retry and tolerant of older schemas. An interruption after
 the callback but before the first drop can repeat it. The primary is dropped first.
 If it is already absent, cleanup skips the callback and verifies any remaining databases.
-This hook applies only to worktree cleanup, including archive. Ordinary Rails database
-tasks and `--reset` keep their existing behavior.
+This hook runs during worktree cleanup and copy strategy resets. Ordinary Rails
+database tasks and fresh resets keep their existing behavior.
 
 ### Safety and troubleshooting
 

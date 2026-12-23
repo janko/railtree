@@ -1,12 +1,11 @@
 require "open3"
-require "securerandom"
-require_relative "databases"
+require_relative "postgresql_copy"
 
 module Railtree
   # Runs in its own Rails task under the checkout lock. Only a verified copy
   # gets the final name, so db:prepare never sees a half-restored database.
   class DatabaseCloner
-    include PostgreSQLConnection
+    include PostgreSQLCopy
 
     def run
       original = ActiveRecord::Base.connection_db_config
@@ -22,7 +21,7 @@ module Railtree
 
     private
       def selected_roles
-        names = Railtree.config.clone_databases
+        names = Railtree.config.clone_roles
         options = Rails.application.config.railtree
         if names.include?("primary") && options.before_database_drop && !options.prepare_primary_clone
           raise Error, "Cannot clone primary with before_database_drop without prepare_primary_clone. Copied records can reference the main checkout's resources."
@@ -47,15 +46,6 @@ module Railtree
           raise Error, "Cloned databases must share a local PostgreSQL server"
         end
         roles
-      end
-
-      def database(connection, name)
-        row = connection.select_one(<<~SQL)
-          SELECT oid, pg_get_userbyid(datdba) = current_user AS owned, pg_stat_get_db_numbackends(oid) AS sessions
-          FROM pg_database WHERE datname = #{connection.quote(name)}
-        SQL
-        raise Error, "Another user owns #{name}" if row && !row["owned"]
-        row
       end
 
       def copy(role)
@@ -101,13 +91,7 @@ module Railtree
               raise Error, "Cannot clone #{source} without a migration table. Rails would reload #{dump} over the copied data."
             end
           end
-          prepare = Rails.application.config.railtree.prepare_primary_clone
-          if role.name == "primary" && prepare
-            stamp = preparation_stamp(connection, target, temporary_oid)
-            raise Error, "prepare_primary_clone failed" if prepare.call(connection) == false
-            metadata[:railtree_prepared_primary] = stamp
-          end
-          metadata[:railtree_cloned_from] = source
+          mark_copy(metadata, connection, target, temporary_oid, source, primary: role.name == "primary")
         end
         connect("postgres") do |connection|
           verify_temporary!(connection, temporary, temporary_oid)
@@ -128,54 +112,6 @@ module Railtree
             connection.drop_database(temporary)
           end
         end
-      end
-
-      def verify_temporary!(connection, name, oid)
-        # The backend that verified the copy can still be disconnecting.
-        # Wait only for the same owned database. Never terminate sessions.
-        0.upto(20) do |attempt|
-          info = database(connection, name)
-          break unless info && info["oid"] == oid
-          return if info["sessions"].zero?
-          sleep 0.025 if attempt < 20
-        end
-        raise Error, "Cannot verify temporary database #{name}. Review it manually."
-      end
-
-      def template_copy(connection, source, temporary)
-        # Omit ENCODING so PostgreSQL inherits the source's encoding.
-        sql = "CREATE DATABASE #{connection.quote_table_name(temporary)} TEMPLATE #{connection.quote_table_name(source)}"
-        # ENOTSUP shares its SQLSTATE with unrelated failures. Only rely on
-        # the message text when the server uses untranslated diagnostics.
-        if !connection.select_value("SELECT 1 FROM pg_settings WHERE name = 'file_copy_method' AND 'clone' = ANY(enumvals)")
-          reason = "clone unavailable"
-        elsif !%w[C POSIX].include?(connection.select_value("SHOW lc_messages"))
-          reason = "localized diagnostics"
-        else
-          connection.execute("SET file_copy_method = clone")
-          begin
-            connection.execute("#{sql} STRATEGY = FILE_COPY")
-            return "PostgreSQL FILE_COPY (clone)"
-          rescue ActiveRecord::StatementInvalid => error
-            raise unless unsupported_clone?(error.cause)
-            connection.execute("SET file_copy_method = copy")
-            reason = "filesystem cloning unsupported"
-          end
-        end
-        connection.execute(sql)
-        "ordinary template copy (#{reason})"
-      rescue ActiveRecord::StatementInvalid => error
-        # A session can connect between our inventory and CREATE DATABASE.
-        raise unless error.cause.is_a?(PG::ObjectInUse)
-        nil
-      end
-
-      # PostgreSQL reports ENOTSUP from clone_file as an internal error.
-      # Never retry generic I/O, permission or disk space failures.
-      def unsupported_clone?(cause)
-        return false unless cause.is_a?(PG::InternalError) || cause.is_a?(PG::FeatureNotSupported)
-        message = cause.result.error_field(PG::Result::PG_DIAG_MESSAGE_PRIMARY)
-        message.match?(/\Acould not clone file .*: (?:operation not supported|not supported|function not implemented|(?:invalid )?cross-device link)\z/i)
       end
 
       def create_restore_database(connection, source_oid, temporary)

@@ -116,6 +116,14 @@ class RailtieTest < Minitest::Test
     end
   end
 
+  def test_a_launcher_can_read_the_port_before_rails_loads
+    identity = Railtree::GitWorktree.new(@linked).identity
+    result = boot(@linked, "LAUNCHER" => "1")
+
+    assert_equal "_dummy_session_#{identity}", result.fetch("session_key")
+    assert_includes 10_000...30_000, result.fetch("launcher_port")
+  end
+
   def test_production_does_not_inspect_git
     result = boot(@linked, "RAILS_ENV" => "production", "GIT_DIR" => "/nonexistent")
 
@@ -160,6 +168,10 @@ class RailtieTest < Minitest::Test
       environment = { "RAILS_ENV" => "development", "DATABASE_URL" => nil, "QUEUE_DATABASE_URL" => nil,
         "PORTLESS_URL" => "https://app.localhost", "SECRET_KEY_BASE" => "test" }.merge(variables)
       script = <<~'RUBY'
+        if ENV["LAUNCHER"]
+          require "railtree/server"
+          launcher_port = Railtree::Server.port(ARGV.fetch(0))
+        end
         require "rails"
         require "active_record/railtie"
         require "action_controller/railtie"
@@ -204,6 +216,7 @@ class RailtieTest < Minitest::Test
           "expiry" => Rails.application.config.session_options&.dig(:expire_after),
           "session_key" => Rails.application.config.session_options&.dig(:key),
           "worktree" => Railtree.current&.identity,
+          "launcher_port" => launcher_port,
           "app_worktree" => Rails.application.config.x.worktree,
           "mailer_url_options" => ActionMailer::Base.default_url_options,
           "route_url_options" => Rails.application.routes.default_url_options,

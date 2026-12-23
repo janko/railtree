@@ -114,7 +114,7 @@ class DatabaseClonerTest < Minitest::Test
     assert_equal locale(@source), locale(@target)
   end
 
-  def test_localized_diagnostics_use_an_ordinary_template_without_attempting_file_copy
+  def test_localized_diagnostics_are_switched_off_for_the_copy_when_permitted
     create(@source, token: "main")
     File.open(File.join(@linked, "config/application.rb"), "a") do |file|
       file.puts <<~'RUBY'
@@ -127,14 +127,27 @@ class DatabaseClonerTest < Minitest::Test
           end
 
           def execute(sql, ...)
-            raise "Unexpected clone attempt" if sql.include?("STRATEGY = FILE_COPY") || sql == "SET file_copy_method = clone"
-            super
+            if sql == "SET lc_messages = 'C'"
+              File.open(ENV.fetch("EVENTS"), "a") { |io| io.puts "untranslated" }
+              sql = "DO $$ BEGIN RAISE insufficient_privilege; END $$" if ENV["UNPRIVILEGED"]
+            elsif ENV["UNPRIVILEGED"] && (sql.include?("STRATEGY = FILE_COPY") || sql == "SET file_copy_method = clone")
+              raise "Unexpected clone attempt"
+            elsif sql.start_with?("SET file_copy_method")
+              return
+            end
+            super(sql, ...)
           end
         end
         ActiveRecord::ConnectionAdapters::PostgreSQLAdapter.prepend(LocalizedPostgres)
       RUBY
     end
-    assert_includes run_ok(@linked, "--skip-server"), "ordinary template copy (localized diagnostics)"
+    output = run_ok(@linked, "--skip-server", env: { "UNPRIVILEGED" => "1" })
+    assert_includes output, "ordinary template copy (localized diagnostics)"
+    assert_equal "main", token(@target)
+
+    @admin.exec("DROP DATABASE #{@target}")
+    assert_match(/FILE_COPY \(clone\)|filesystem cloning unsupported/, run_ok(@linked, "--skip-server"))
+    assert_equal "untranslated\nsetup\nuntranslated\nsetup\n", File.read(@events)
     assert_equal "main", token(@target)
   end
 

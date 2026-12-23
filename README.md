@@ -93,7 +93,7 @@ rebuild without cloning. An explicit `seed: true` still runs seeds after setup.
 
 | Source | How Railtree copies it |
 | --- | --- |
-| Idle, with PostgreSQL 18+ clone support and `lc_messages` set to `C` or `POSIX` | Requests [copy-on-write](https://www.postgresql.org/docs/18/runtime-config-resource.html#GUC-FILE-COPY-METHOD) using `file_copy_method = clone` and `STRATEGY = FILE_COPY`. Actual disk sharing depends on the filesystem. |
+| Idle, with PostgreSQL 18+ clone support and untranslated messages. Railtree sets `lc_messages` to `C` for its own session where the user may; otherwise set it to `C` or `POSIX` on the server | Requests [copy-on-write](https://www.postgresql.org/docs/18/runtime-config-resource.html#GUC-FILE-COPY-METHOD) using `file_copy_method = clone` and `STRATEGY = FILE_COPY`. Actual disk sharing depends on the filesystem. |
 | Idle, without clone support or with other message locales | Uses an ordinary template copy. This avoids guessing whether a translated error means the filesystem lacks cloning support. Railtree also retries with an ordinary copy when it recognizes that error. |
 | In use, including by the main app | Streams `pg_dump` into `pg_restore` without disconnecting clients. Install compatible PostgreSQL client tools on your PATH or close those sessions and retry. |
 

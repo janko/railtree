@@ -67,6 +67,73 @@ Development names retain the full 63 and 64 bytes respectively.
 return conventional database names. Use the actual Active Record connection
 configuration to inspect custom database names. PostgreSQL cleanup has stricter requirements below.
 
+## Choosing a database strategy
+
+Choose the starting records first. A worktree gets its own database either way.
+Changes in that database stay local, but the rows can still refer to files, jobs,
+or accounts outside it.
+
+| What do you need in a new worktree? | Start with | What to check |
+| --- | --- | --- |
+| A clean slate or today's sample records | Fresh setup | Keep the default. Let Rails prepare the schema and run the app's seeds. |
+| The cart and discount combination that triggered a bug locally | Development clone | Copy only the PostgreSQL writers you need. Check that copied records are safe to use. |
+| A large schema or slow seeds, without your own edits | Fresh setup | Measure where setup spends time before changing it. A development clone includes your edits. |
+| Several agents creating sample accounts in another service | Fresh setup | Give each checkout a unique external namespace and make provisioning safe to retry. |
+
+### Start fresh
+
+Leave cloning unconfigured, or set this in `config/worktree.yml`.
+
+```yaml
+clone_databases: []
+```
+
+A new worktree follows your usual setup. With standard Rails preparation,
+Rails runs seeds when it initializes a database with seeding enabled.
+An existing database keeps its records. Set `seed: true` to run an explicit
+seed pass on each normal setup. Make the seeds safe to repeat, since a fresh
+setup may already have run them.
+
+### Start from a local example
+
+For example, you have a cart with two coupons in the main checkout and want
+to try two fixes on separate branches. [Clone the development primary](#clone-development-data-from-postgresql)
+into each new worktree. Each copy starts with those coupons and diverges
+independently. Later changes to the main database do not sync into either copy.
+
+A copied invoice can still contain the same payment reference. A database copy
+does not duplicate the payment account or authorize another refund. Prefer fresh
+setup if creating or deleting copied records could act on someone else's resources.
+Keep job queues and caches out of the copy.
+
+### Compare setup time
+
+Use a disposable local project with synthetic data. Measure the same revision
+with the same dependencies and services. In each **new linked checkout**, set
+the strategy before any setup hook runs, then time setup without server startup.
+
+```sh
+time bin/worktree --skip-server
+```
+
+1. Compare several fresh checkouts per strategy, alternating the order. Use the
+   median wall time. Timing a rerun in the same checkout skips initial creation.
+2. Check the setup output for the copy method. Try both an idle source and a
+   running app. Include any time needed to restore files or create external resources.
+3. Time schema loading and seeding separately in a disposable test harness if
+   setup is slow. Rails boot, asset builds, or test database preparation may
+   dominate. Count only runs where the same workflow works afterward.
+4. For a one-time preparation cost, divide that cost by the seconds saved per
+   checkout and round up. For example, 30 seconds up front and 6 seconds saved
+   per checkout break even after 5 checkouts. There is no payback if setup gets slower.
+
+Switching branches keeps the checkout's database. Run normal setup for pending
+migrations. Changing the strategy affects missing databases only. Use
+`bin/worktree --reset` only to discard local changes and rebuild from scratch.
+With [PostgreSQL cleanup](#postgresql-cleanup) enabled, archive or prune the
+registered checkout databases when finished. External resources need their own
+cleanup policy.
+
 ## Clone development data from PostgreSQL
 
 The installer suggests cloning when it detects a compatible local PostgreSQL

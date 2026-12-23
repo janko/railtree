@@ -120,6 +120,33 @@ class PostgreSQLTest < Minitest::Test
     assert_includes names, database("development")
   end
 
+  def test_external_roles_do_not_prevent_cleanup
+    [ @main, @linked ].each do |path|
+      File.write(File.join(path, "config/worktree.yml"), "external_databases: [cache, catalog]\n", mode: "a")
+      yaml = File.join(path, "config/database.yml")
+      File.write(yaml, File.read(yaml).sub("\ntest:\n", <<~'ROLES'.gsub(/^/, "  ").prepend("\n") + "test:\n"))
+        cache:
+          <<: *default
+          database: <%= Railtree.database("development") %>
+          database_tasks: false
+        catalog:
+          adapter: postgresql
+          host: catalog.invalid
+          database: catalog
+          database_tasks: false
+      ROLES
+    end
+    run_ok(@linked, "--skip-server")
+    assert_includes names, database("development")
+    run_ok(@linked, "archive")
+    assert_empty names.grep(/\A#{database("")}/)
+
+    run_ok(@linked, "--skip-server")
+    remove_linked
+    run_ok(@main, "prune")
+    assert_empty names.grep(/\A#{database("")}/)
+  end
+
   def test_discovered_checkout_requires_setup_before_cleanup
     @registry.run("prune")
     assert_failure(/No recorded PostgreSQL server/, @linked, "archive")

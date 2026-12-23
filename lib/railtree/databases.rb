@@ -157,6 +157,9 @@ module Railtree
       def verify_configuration!
         configs = ActiveRecord::Base.configurations.configs_for(include_hidden: true)
         local, others = configs.partition { |db| ISOLATED_ENVIRONMENTS.include?(db.env_name) }
+        # Cleanup never targets an external database, wherever it lives. One that
+        # shares a worktree database still has to be disconnected before the drop.
+        local.reject! { |db| Railtree.config.external_databases.include?(db.name) && !db.database_tasks? }
         unless @config[:adapter] == "postgresql" && local.all? { |db| db.adapter == "postgresql" }
           raise Error, "Worktree cleanup supports PostgreSQL only"
         end

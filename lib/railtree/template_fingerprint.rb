@@ -5,6 +5,8 @@ module Railtree
   # Hash relative names and bytes so the same revision in two checkouts
   # shares a template. Include untracked seed inputs and deletions.
   class TemplateFingerprint
+    CREATION_OPTIONS = %i[template encoding locale_provider locale collation ctype tablespace connection_limit].freeze
+
     def initialize(settings, role, schema)
       @settings = settings
       @config = role.configuration_hash
@@ -14,7 +16,7 @@ module Railtree
     def digest(postgres_version, artifacts:)
       hash = Digest::SHA256.new
       hash << JSON.generate([Rails.version, postgres_version, @settings.seed?, artifacts,
-        @config.values_at(:encoding, :collation, :ctype, :schema_search_path)])
+        @config.values_at(*CREATION_OPTIONS, :schema_search_path)])
       files.each do |path|
         hash << path.relative_path_from(Rails.root).to_s << "\0" << Digest::SHA256.file(path).digest
       end

@@ -25,7 +25,7 @@ module Railtree
     def run(operation = nil, primary: nil, destination: nil)
       raise Error, "Seeded templates require a linked development checkout" unless Rails.env.development? && Railtree.current
       raise Error, "Expected database_strategy: seeded" unless @settings.database_strategy == "seeded"
-      raise Error, "Unknown template operation" unless [nil, "status", "refresh", "remove"].include?(operation)
+      raise Error, "Unknown template operation" unless [nil, "validate", "status", "refresh", "remove"].include?(operation)
       @managed = primary.nil?
       @tree = Railtree.current
       @directory = @tree.common_dir
@@ -62,7 +62,7 @@ module Railtree
         if @managed && configs.any? { |db| db.env_name == "development" && db != role && db.database_tasks? && db.seeds? }
           raise Error, "Seeded templates require seeding only the development primary"
         end
-        if !operation && options&.before_database_drop && !options.prepare_primary_clone &&
+        if (!operation || operation == "validate") && options&.before_database_drop && !options.prepare_primary_clone &&
             options.seeded_template_safe_to_copy != true
           raise Error, "Seeded copies with before_database_drop require prepare_primary_clone. " \
             "Set config.railtree.seeded_template_safe_to_copy = true only if seeds have no shared resource references."
@@ -83,6 +83,14 @@ module Railtree
             remove(db, @name, @previous) if @previous
             return
           end
+          # PostgreSQL also accepts ordinary databases as the TEMPLATE source.
+          # A seeded build must never inherit a checkout's private records.
+          if (template = @config[:template])
+            allowed = db.select_value("SELECT datistemplate FROM pg_database WHERE datname = #{db.quote(template)}")
+            unless allowed && template != @settings.database("development") && template != @target
+              raise Error, "Use a designated PostgreSQL template database for seeded setup"
+            end
+          end
         end
         @file = ActiveRecord::Tasks::DatabaseTasks.schema_dump_path(@role)
         unless @file && File.file?(@file) && @role.schema_format == :ruby
@@ -92,6 +100,8 @@ module Railtree
           raise Error, "seed: true requires db/railtree_seeds.rb for reusable records"
         end
         @digest = fingerprint
+        return if operation == "validate"
+
         state = if !@previous
           "missing"
         elsif @previous[:digest] != @digest
@@ -170,7 +180,7 @@ module Railtree
               method = template_copy(db, @name, name)
               raise Error, "Template busy" unless method
             else
-              db.create_database(name, @config.slice(:encoding, :collation, :ctype))
+              db.create_database(name, @config.slice(*TemplateFingerprint::CREATION_OPTIONS))
             end
             oid = database(db, name).fetch("oid")
           end

@@ -1,5 +1,7 @@
 require "test_helper"
 require "railtree/registry"
+require "railtree/setup"
+require "timeout"
 require_relative "support/postgresql"
 
 class SeededTemplateTest < Minitest::Test
@@ -48,6 +50,53 @@ class SeededTemplateTest < Minitest::Test
     assert_equal 1, results.count { |out, _| out.include?("Built seeded template") }
     assert_equal ["seeded"], tokens(@target)
     assert_equal ["seeded"], tokens(database("development", Railtree::GitWorktree.new(other)))
+  end
+
+  def test_fresh_agent_waits_for_a_one_time_seeded_build_without_pruning
+    File.write(File.join(@linked, "config/worktree.yml"), "name: #{@app}\n")
+    ready = File.join(@directory, "building")
+    release = File.join(@directory, "continue")
+    File.open(File.join(@linked, "db/seeds.rb"), "a") do |file|
+      file.puts <<~RUBY
+        if ENV["PAUSE_BUILD"] && Rails.env.development?
+          require "timeout"
+          File.write(#{ready.inspect}, "")
+          Timeout.timeout(30) { sleep 0.02 until File.exist?(#{release.inspect}) }
+        end
+      RUBY
+    end
+    # Signal just before the fresh process tries to enter setup. It must
+    # find the same lock held, even though its default strategy is fresh.
+    waiting = File.join(@directory, "waiting")
+    wrapper = File.join(@linked, "bin/worktree")
+    File.write(wrapper, <<~RUBY + File.read(wrapper))
+      if ARGV.include?("--agent-hook")
+        File.prepend(Module.new do
+          def flock(mode)
+            File.write(#{waiting.inspect}, "") if path.end_with?("-setup.lock")
+            super
+          end
+        end)
+      end
+    RUBY
+    build = Thread.new { run_app(@linked, "--database-strategy=seeded", "--skip-server", env: { "PAUSE_BUILD" => "1" }) }
+    Timeout.timeout(20) { sleep 0.02 until File.exist?(ready) || !build.alive? }
+    assert File.exist?(ready)
+    agent = Thread.new { run_app(@linked, "--agent-hook") }
+    Timeout.timeout(20) { sleep 0.02 until File.exist?(waiting) || !agent.alive? }
+    assert File.exist?(waiting)
+    refute File.exist?(@events)
+    File.write(release, "")
+    [build, agent].each do |thread|
+      output, status = thread.value
+      assert status.success?, output
+    end
+    assert_equal "setup\n", File.read(@events)
+    assert_equal ["seeded"], tokens(@target)
+  ensure
+    File.write(release, "") if release
+    build&.join
+    agent&.join
   end
 
   def test_schema_changes_and_new_migrations_refresh_the_template
@@ -298,6 +347,96 @@ class SeededTemplateTest < Minitest::Test
     run_ok(@linked, "archive", env: { "CALLBACK" => "yes" })
     refute_includes names, @target
     assert_includes names, @template
+  end
+
+  def test_invalid_reset_preserves_all_databases_and_never_invokes_cleanup
+    run_ok(@linked, "--database-strategy=fresh", "--skip-server")
+    create(@source, "production", token: "private")
+    env = { "CALLBACK" => "yes", "PREPARE_CLONE" => "yes" }
+    path = File.join(@linked, "config/worktree.yml")
+    original = File.read(path)
+    clone = original.sub("seeded", "clone")
+    snapshot = -> { @admin.exec("SELECT datname, oid FROM pg_database ORDER BY datname").values }
+    before = snapshot.call
+    [
+      [original + "seed: true\n", env, "db/railtree_seeds.rb"],
+      [original + "seed_dependencies: [missing]\n", env, "Missing template dependency"],
+      [original, env.except("PREPARE_CLONE"), "prepare_primary_clone"],
+      [clone.sub("queue, cable", "queue, cable, unknown") + "clone_roles: [unknown]\n", env, "Cannot clone unknown"],
+      [clone, env.except("PREPARE_CLONE"), "prepare_primary_clone"],
+      [clone, env, "environment metadata"]
+    ].each do |settings, variables, error|
+      File.write(path, settings)
+      output, status = run_app(@linked, "--reset", "--skip-server", env: variables)
+      refute status.success?, output
+      assert_includes output, error
+      assert_equal before, snapshot.call
+      assert_equal "setup\n", File.read(@events)
+      assert File.exist?(Railtree::Setup.marker_path(@tree, config))
+    end
+    assert_equal ["seeded"], tokens(@target)
+  end
+
+  def test_archive_releases_clone_protection_before_fresh_setup
+    path = File.join(@linked, "config/worktree.yml")
+    File.write(path, File.read(path).sub("database_strategy: seeded", "database_strategy: fresh"))
+    env = { "CALLBACK" => "yes", "PREPARE_CLONE" => "yes" }
+    run_ok(@linked, "--database-strategy=seeded", "--skip-server", env:)
+    marker = @tree.git_path("#{@app}-instance")
+    registration = -> { JSON.parse(File.read(File.join(@tree.common_dir, "#{@app}-worktrees.json"))).fetch(@linked) }
+    original = registration.call
+    out, status = run_app(@linked, "archive", env: env.merge("CALLBACK" => "fail"))
+    refute status.success?, out
+    assert_equal original, registration.call
+    assert_equal original["instance"], File.read(marker)
+    run_ok(@linked, "archive", env:)
+    assert_match Railtree::Registry::UUID, File.read(marker)
+    assert_equal original.merge("instance" => File.read(marker)), registration.call
+    run_ok(@linked, "archive", env:)
+    run_ok(@linked, "--skip-server", env:)
+    run_ok(@linked, "archive", env:)
+    refute_includes names, @target
+    assert_equal "setup\ndetached\ndetached\nsetup\nseeded\n", File.read(@events)
+  end
+
+  def test_copy_setup_without_pruning_tracks_only_new_empty_writers_for_reset
+    File.write(File.join(@linked, "config/worktree.yml"), "name: #{@app}\ndatabase_strategy: seeded\n")
+    File.unlink(File.join(@linked, "db/queue_schema.rb"))
+    queue = database("development_queue")
+    run_ok(@linked, "--skip-server")
+    run_ok(@linked, "--reset", "--skip-server")
+    assert table?(queue, "ar_internal_metadata")
+    refute File.exist?(File.join(@tree.common_dir, "#{@app}-worktrees.json"))
+    @admin.exec("DROP DATABASE #{@admin.quote_ident(queue)}")
+    create(queue, nil)
+    run_ok(@linked, "--skip-server")
+    refute table?(queue, "ar_internal_metadata")
+    out, status = run_app(@linked, "--reset", "--skip-server")
+    refute status.success?, out
+    assert_includes out, "environment metadata"
+    assert_equal ["seeded"], tokens(@target)
+  end
+
+  def test_creation_settings_are_used_for_builds_and_invalidate_the_template
+    path = File.join(@linked, "config/database.yml")
+    original = File.read(path)
+    create(@source, token: "personal")
+    File.write(path, original.sub("primary:", "primary:\n    template: #{@source}"))
+    output, status = run_app(@linked, "template:refresh")
+    refute status.success?, output
+    assert_includes output, "designated PostgreSQL template"
+    refute_includes names, @template
+    options = "primary:\n    template: template0\n    encoding: LATIN1\n    locale_provider: libc\n    locale: C"
+    File.write(path, original.sub("primary:", options))
+    run_ok(@linked, "--skip-server")
+    [@template, @target].each do |name|
+      result = @admin.exec_params("SELECT pg_encoding_to_char(encoding) FROM pg_database WHERE datname = $1", [name])
+      assert_equal "LATIN1", result.getvalue(0, 0)
+    end
+    %w[template locale_provider locale].each do |key|
+      File.write(path, original.sub("primary:", options.sub(/\n    #{key}: .+/, "")))
+      assert_includes run_ok(@linked, "template:status"), "stale"
+    end
   end
 
   def test_reset_without_pruning_checks_cleanup_and_does_not_enroll_the_checkout

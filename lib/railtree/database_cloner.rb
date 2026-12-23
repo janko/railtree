@@ -7,13 +7,13 @@ module Railtree
   class DatabaseCloner
     include PostgreSQLCopy
 
-    def run
+    def run(validate_only: false)
       original = ActiveRecord::Base.connection_db_config
       roles = selected_roles
-      @server = Databases.new(Railtree.identity).register_setup if Railtree.config.prune?
+      @server = Databases.new(Railtree.identity).register_setup if Railtree.config.prune? && !validate_only
       roles.each do |role|
         @config = role.configuration_hash
-        copy(role)
+        copy(role, validate_only:)
       end
     ensure
       ActiveRecord::Base.establish_connection(original) if original
@@ -48,11 +48,11 @@ module Railtree
         roles
       end
 
-      def copy(role)
+      def copy(role, validate_only:)
         source = Railtree.config.database("development", role.name)
         target = role.database
         source_oid = connect("postgres") do |connection|
-          if database(connection, target)
+          if !validate_only && database(connection, target)
             puts "Keeping existing #{target}"
             return
           end
@@ -62,7 +62,10 @@ module Railtree
           puts "#{source} is missing. Rails will prepare #{target} normally."
           return
         end
-        verify_environment!(source, source_oid, "development")
+        verify_environment!(source, source_oid, "development") do |metadata, connection|
+          verify_schema!(role, source, metadata, connection) if validate_only
+        end
+        return if validate_only
 
         strategy = temporary_oid = nil
         temporary = "railtree_clone_#{SecureRandom.hex(12)}"
@@ -83,14 +86,7 @@ module Railtree
         end
 
         verify_environment!(temporary, temporary_oid, "development") do |metadata, connection|
-          raise Error, "Cloning requires Rails metadata" unless metadata.enabled?
-          # Match db:prepare's initialization check before publishing the copy.
-          unless ActiveRecord::Base.connection_pool.schema_migration.table_exists?
-            dump = ActiveRecord::Tasks::DatabaseTasks.schema_dump_path(role)
-            if dump && File.exist?(dump)
-              raise Error, "Cannot clone #{source} without a migration table. Rails would reload #{dump} over the copied data."
-            end
-          end
+          verify_schema!(role, source, metadata, connection)
           mark_copy(metadata, connection, target, temporary_oid, source, primary: role.name == "primary")
         end
         connect("postgres") do |connection|
@@ -111,6 +107,17 @@ module Railtree
             verify_temporary!(connection, temporary, temporary_oid)
             connection.drop_database(temporary)
           end
+        end
+      end
+
+      def verify_schema!(role, source, metadata, connection)
+        raise Error, "Cloning requires Rails metadata" unless metadata.enabled?
+        # Match db:prepare's initialization check before publishing the copy.
+        return if connection.pool.schema_migration.table_exists?
+
+        dump = ActiveRecord::Tasks::DatabaseTasks.schema_dump_path(role)
+        if dump && File.exist?(dump)
+          raise Error, "Cannot clone #{source} without a migration table. Rails would reload #{dump} over the copied data."
         end
       end
 

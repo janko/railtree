@@ -161,6 +161,13 @@ seconds, minutes, hours or days (`30s`, `15m`, `12h`, `7d`) to limit reuse.
 A copied timestamp still refers to build time. Choose fresh for data that
 must be current.
 
+Railtree passes the primary's template, encoding, locale, collation, character
+type, tablespace and connection limit settings to Rails when building the
+template. Changing these settings invalidates the cache. If you set `template`
+in `database.yml`, choose a designated PostgreSQL template such as `template0`.
+Check that any custom template contains only reusable data. Railtree must own
+the staging database to verify and remove it.
+
 Run these in a linked checkout with the seeded strategy enabled.
 
 ```sh
@@ -186,9 +193,11 @@ bin/worktree --database-strategy=fresh --skip-server
 An override applies to this invocation in a linked development checkout.
 Changing strategies uses that strategy's default options. Ordinary setup
 keeps existing databases. Add `--reset` only to discard the checkout's data
-and rebuild using the selected strategy. A copy strategy checks ownership
-and runs any configured cleanup callback before dropping databases. Resetting
-a copy requires conventional local PostgreSQL names and one test primary.
+and rebuild using the selected strategy. Railtree checks the copy strategy's
+prerequisites before running cleanup callbacks or dropping databases. A reset
+is still destructive. A later failure during copying, migration or seeding
+can leave the checkout incomplete. Resetting a copy requires conventional
+local PostgreSQL names and one test primary.
 
 ### Compare setup time
 

@@ -68,16 +68,7 @@ module Railtree
         yield entry, verify
         verify.call
 
-        # No copied rows remain. A fresh rebuild must not inherit the
-        # protection belonging to the previous database.
-        if Registry.primary_clone?(entry)
-          instance = entry.fetch("instance").delete_prefix(CLONE_PREFIX)
-          File.atomic_write(@tree.git_path(@marker)) { |file| file.write(instance) }
-          if registered
-            registered["instance"] = instance
-            save(entries)
-          end
-        end
+        clear_clone_protection(entries, entry)
       end
     end
 
@@ -144,7 +135,11 @@ module Railtree
 
           # Orca may archive again before removing the checkout. Keep its
           # verified cluster and roles until prune confirms removal.
-          next if action == "archive"
+          if action == "archive"
+            verify.call
+            clear_clone_protection(entries, entry)
+            next
+          end
 
           if path == @root && action == "prepare"
             entries[path] = live.fetch(path)
@@ -158,6 +153,19 @@ module Railtree
     end
 
     private
+      # Only after verified removal. Write the marker first so a retry can
+      # recognize a still-prefixed registration after an interruption.
+      def clear_clone_protection(entries, entry)
+        return unless Registry.primary_clone?(entry)
+
+        instance = entry.fetch("instance").delete_prefix(CLONE_PREFIX)
+        File.atomic_write(@tree.git_path(@marker)) { |file| file.write(instance) }
+        if entries.key?(@root)
+          entry["instance"] = instance
+          save(entries)
+        end
+      end
+
       def locked
         File.open("#{@file}.lock", "a") do |lock|
           raise Error, "Cannot lock worktree registry" unless lock.flock(File::LOCK_EX)

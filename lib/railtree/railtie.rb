@@ -74,9 +74,9 @@ module Railtree
       next unless task
 
       Rake::Task.define_task("db:load_config") do
-        if Railtree.current && Railtree.config.prune? && ENV["RAILTREE_SETUP"] == Railtree.identity
+        if Railtree.current && ENV["RAILTREE_SETUP"] == Railtree.identity && (Railtree.config.prune? || Railtree.config.copy?)
           require_relative "databases"
-          Databases.new(Railtree.identity).track_setup(Rake::Task[task])
+          Databases.track_setup(Rake::Task[task])
         end
       end
     end

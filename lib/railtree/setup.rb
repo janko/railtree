@@ -63,7 +63,7 @@ module Railtree
         summary = $stdout
         $stdout = $stderr if agent_hook
 
-        with_checkout_lock(action, reset:) do
+        with_checkout_lock(action) do
           return if agent_hook && !needs_agent_setup?
           link_files if development?
           if action
@@ -110,9 +110,9 @@ module Railtree
         linked_development? && !File.exist?(marker_path)
       end
 
-      # Do not hold the shared registry lock during migrations or seeding.
-      def with_checkout_lock(action, reset:)
-        lock_setup = !action && (config.prune? || config.copy? || reset)
+      # Even a fresh setup can overlap a one-time copy in the same checkout.
+      def with_checkout_lock(action)
+        lock_setup = !action && config.database?
         return yield unless linked_development? && (action == "archive" || lock_setup)
 
         File.open(worktree.git_path("#{config.name}-setup.lock"), "a") do |lock|
@@ -153,7 +153,9 @@ module Railtree
         raise Error, "Cannot run --reset with database: false. Railtree cannot verify the target databases." if reset && !config.database?
         raise Error, "Configure reset in your custom setup command" if reset && config.setup_command
         @app_url = config.url(worktree) if development?
-        cleanup("prepare") if config.prune? && linked_development?
+        # Copy resets run preparation cleanup in Rails after strategy validation.
+        copy_setup = linked_development? && (config.copy? || (reset && copied_primary?))
+        cleanup("prepare") if config.prune? && linked_development? && !(reset && copy_setup)
 
         # Child processes inherit file descriptors, so send their output where ours goes.
         out = $stdout.equal?($stderr) ? :err : :out
@@ -172,8 +174,7 @@ module Railtree
           command(setup_environment, *config.setup_command, out:)
           Registry.new(worktree, config).verify_setup!(setup_id) if setup_id
         elsif config.database?
-          if linked_development? && (config.copy? || (reset && copied_primary?))
-            FileUtils.rm_f(marker_path) if reset
+          if copy_setup
             tasks = []
             tasks << "railtree:reset" if reset
             tasks << "railtree:prepare" if config.copy?

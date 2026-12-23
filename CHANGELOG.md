@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Allow primary cloning with a cleanup callback when the application detaches
+  shared resources using `config.railtree.prepare_primary_clone` before setup.
+  Unprepared copies remain protected.
+
 ## 0.2.0
 
 - Opt into copying the main checkout's local PostgreSQL development data with

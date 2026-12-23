@@ -23,8 +23,9 @@ module Railtree
     private
       def selected_roles
         names = Railtree.config.clone_databases
-        if names.include?("primary") && Rails.application.config.railtree.before_database_drop
-          raise Error, "Cannot clone primary with before_database_drop. Copied records can reference the main checkout's resources."
+        options = Rails.application.config.railtree
+        if names.include?("primary") && options.before_database_drop && !options.prepare_primary_clone
+          raise Error, "Cannot clone primary with before_database_drop without prepare_primary_clone. Copied records can reference the main checkout's resources."
         end
 
         configs = ActiveRecord::Base.configurations.configs_for(include_hidden: true)
@@ -91,7 +92,7 @@ module Railtree
           end
         end
 
-        verify_environment!(temporary, temporary_oid, "development") do |metadata|
+        verify_environment!(temporary, temporary_oid, "development") do |metadata, connection|
           raise Error, "Cloning requires Rails metadata" unless metadata.enabled?
           # Match db:prepare's initialization check before publishing the copy.
           unless ActiveRecord::Base.connection_pool.schema_migration.table_exists?
@@ -99,6 +100,12 @@ module Railtree
             if dump && File.exist?(dump)
               raise Error, "Cannot clone #{source} without a migration table. Rails would reload #{dump} over the copied data."
             end
+          end
+          prepare = Rails.application.config.railtree.prepare_primary_clone
+          if role.name == "primary" && prepare
+            stamp = preparation_stamp(connection, target, temporary_oid)
+            raise Error, "prepare_primary_clone failed" if prepare.call(connection) == false
+            metadata[:railtree_prepared_primary] = stamp
           end
           metadata[:railtree_cloned_from] = source
         end

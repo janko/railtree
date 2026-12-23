@@ -29,6 +29,12 @@ module Railtree
         end
       end
 
+      # Bind preparation to this database and the schema lookup used by the
+      # callback. A restored backup or a different search path needs review.
+      def preparation_stamp(connection, target, oid)
+        [target, oid, connection.select_value("SELECT current_schemas(false)::text")].join(":")
+      end
+
       def verify_environment!(name, oid, environment = environment_for(name))
         connect(name) do |connection|
           actual = connection.select_value("SELECT oid FROM pg_database WHERE datname = current_database()")
@@ -37,7 +43,7 @@ module Railtree
           unless metadata.table_exists? && metadata[:environment] == environment
             raise Error, "Missing or unexpected Rails environment metadata in #{name}"
           end
-          yield metadata if block_given?
+          yield metadata, connection if block_given?
         end
       end
   end

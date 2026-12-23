@@ -57,10 +57,13 @@ module Railtree
       resolved.configs_for(include_hidden: true).each do |db|
         next unless ISOLATED_ENVIRONMENTS.include?(db.env_name)
         target = expected[[db.env_name, db.name]]
-        unless target && target["database"] == db.database && target["adapter"] == db.adapter
+        # With database_urls, the caller manages whatever an environment URL selects.
+        # Cloning and cleanup still refuse any role that leaves its worktree database.
+        url = @config.database_urls? && db.is_a?(ActiveRecord::DatabaseConfigurations::UrlConfig) && !target&.key?("url")
+        unless url || (target && target["database"] == db.database && target["adapter"] == db.adapter)
           raise Error, "Worktree database must be #{target&.fetch("database") || 'explicitly configured'} for #{db.env_name}.#{db.name}. Check connection URLs."
         end
-        if target["database_tasks"] == false && db.database_tasks?
+        if target && target["database_tasks"] == false && db.database_tasks?
           raise Error, "Connection URL enables database tasks for unmanaged #{db.env_name}.#{db.name}."
         end
       end

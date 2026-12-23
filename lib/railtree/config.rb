@@ -25,6 +25,7 @@ module Railtree
       @databases = Array(settings.fetch("databases", []))
       @external_databases = Array(settings.fetch("external_databases", []))
       @database = settings.fetch("database", true)
+      @database_urls = settings["database_urls"] == true
       @portless = settings.fetch("portless", false)
       @setup_command = settings["setup_command"]
       @server_command = settings["server_command"]
@@ -62,6 +63,7 @@ module Railtree
     def seed? = @seed
     def prune? = @prune
     def database? = @database
+    def database_urls? = @database_urls
     def portless? = @portless
 
     def port(worktree)

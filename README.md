@@ -55,7 +55,15 @@ No edits to a standard Rails database configuration are required.
 
 Specify an adapter and database in each development and test configuration. Connection URLs
 can supply credentials and hosts. A URL that changes the target name or adapter stops boot.
-URL-only configurations need explicit database settings. If you handle isolation yourself,
+URL-only configurations need explicit database settings.
+
+To point single commands at another database, such as a read replica, set
+`database_urls: true` in `config/worktree.yml`. `DATABASE_URL` and role URLs such as
+`QUEUE_DATABASE_URL` then replace their own role, which you manage yourself. The other
+roles stay isolated. A URL still can't enable database tasks for an external database,
+and cloning and cleanup refuse to run while a URL replaces a worktree database.
+
+If you handle isolation yourself,
 set `database: false`. This skips implicit `bin/setup` and database tasks and rejects
 `--reset`. Use `setup_command` for any preparation your app still needs.
 

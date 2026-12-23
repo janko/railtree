@@ -81,6 +81,29 @@ class DatabaseConfigurationTest < Minitest::Test
     assert_equal raw, Railtree::DatabaseIsolation.new(config, @tree).apply(raw)
   end
 
+  def test_environment_urls_replace_only_their_own_role_when_allowed
+    raw = { "test" => {
+      "primary" => { "adapter" => "postgresql", "database" => "shop_test" },
+      "catalog" => { "adapter" => "postgresql", "database" => "external", "database_tasks" => false } } }
+    settings = { "name" => "shop", "external_databases" => ["catalog"] }
+    strict = Railtree::DatabaseIsolation.new(Railtree::Config.new(@linked, settings), @tree)
+    allowed = Railtree::DatabaseIsolation.new(Railtree::Config.new(@linked, settings.merge("database_urls" => true)), @tree)
+    environment, ENV["RAILS_ENV"] = ENV["RAILS_ENV"], "test"
+
+    ENV["CATALOG_DATABASE_URL"] = "postgresql://replica.invalid/readonly"
+    assert_raises(Railtree::Error) { strict.apply(raw) }
+    isolated = allowed.apply(raw)
+    assert_equal "shop_#{@identity}_test", isolated.dig("test", "primary", "database")
+    resolved = ActiveRecord::DatabaseConfigurations.new(isolated).configs_for(env_name: "test", include_hidden: true)
+    assert_equal ["shop_#{@identity}_test", "readonly"], resolved.map(&:database)
+
+    ENV["CATALOG_DATABASE_URL"] += "?database_tasks=true"
+    assert_raises(Railtree::Error) { allowed.apply(raw) }
+  ensure
+    ENV.delete("CATALOG_DATABASE_URL")
+    ENV["RAILS_ENV"] = environment
+  end
+
   def test_unsafe_or_ambiguous_database_configuration
     [ { "url" => "postgresql://localhost/shared" },
       { "adapter" => "postgresql", "database" => "x" * 60 },

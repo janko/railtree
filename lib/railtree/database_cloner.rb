@@ -82,6 +82,7 @@ module Railtree
           # Defer Ctrl-C until we know which database this process created.
           Thread.handle_interrupt(Interrupt => :never) do
             strategy = template_copy(connection, source, temporary) if info["sessions"].zero?
+            refuse_busy!(connection, source) unless strategy || Railtree.config.clone_busy_databases?
             create_restore_database(connection, source_oid, temporary) unless strategy
             temporary_oid = database(connection, temporary).fetch("oid")
           end
@@ -121,6 +122,14 @@ module Railtree
             connection.drop_database(temporary)
           end
         end
+      end
+
+      def refuse_busy!(connection, source)
+        clients = connection.select_values(<<~SQL)
+          SELECT DISTINCT COALESCE(NULLIF(application_name, ''), backend_type, 'unknown session')
+          FROM pg_stat_activity WHERE datname = #{connection.quote(source)}
+        SQL
+        raise Error, "#{source} is in use by #{clients.join(", ")}. Close those sessions and retry bin/worktree --skip-server."
       end
 
       def verify_temporary!(connection, name, oid)

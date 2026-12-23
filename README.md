@@ -97,6 +97,9 @@ rebuild without cloning. An explicit `seed: true` still runs seeds after setup.
 | Idle, without clone support or with other message locales | Uses an ordinary template copy. This avoids guessing whether a translated error means the filesystem lacks cloning support. Railtree also retries with an ordinary copy when it recognizes that error. |
 | In use, including by the main app | Streams `pg_dump` into `pg_restore` without disconnecting clients. Install compatible PostgreSQL client tools on your PATH or close those sessions and retry. |
 
+A live dump of a large database is slow. Set `clone_busy_databases: false` to stop
+setup instead and list the connected sessions.
+
 Allow space for a full copy. Setup reports the method used for each database.
 Both copy paths preserve the source encoding and locale. The dump tools inherit
 libpq environment settings from the verified connection, including the SSL

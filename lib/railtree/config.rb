@@ -50,6 +50,7 @@ module Railtree
           raise Error, "List additional cloned roles in databases when pruning is enabled"
         end
       end
+      @clone_busy_databases = settings.fetch("clone_busy_databases", true)
       @notes = Array(settings.fetch("notes", []))
     end
 
@@ -62,6 +63,7 @@ module Railtree
     def seed? = @seed
     def prune? = @prune
     def database? = @database
+    def clone_busy_databases? = @clone_busy_databases
     def portless? = @portless
 
     def port(worktree)

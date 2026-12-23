@@ -60,6 +60,18 @@ class DatabaseClonerTest < Minitest::Test
     assert_empty run_ok(@linked, "--agent-hook")
   end
 
+  def test_busy_source_stops_setup_when_live_dumps_are_disabled
+    enable_cloning(prune: false, options: "clone_busy_databases: false")
+    create(@source, token: "busy")
+    PG.connect(host: @socket, hostaddr: "", user: "rw_test", port: 5432, dbname: @source, application_name: "main console") do
+      assert_failure(/#{@source} is in use by main console/)
+    end
+    refute_includes names, @target
+    assert_empty names.grep(/\Arailtree_clone_/)
+    assert_includes run_ok(@linked, "--skip-server"), "Copied #{@source}"
+    assert_equal "busy", token(@target)
+  end
+
   def test_copy_preserves_non_utf8_encoding_on_idle_and_busy_sources
     enable_cloning("primary, queue")
     queue = database("development_queue", nil)
@@ -334,12 +346,13 @@ class DatabaseClonerTest < Minitest::Test
       assert_match pattern, out
     end
 
-    def enable_cloning(roles = "primary", prune: true)
+    def enable_cloning(roles = "primary", prune: true, options: nil)
       File.write(File.join(@linked, "config/worktree.yml"), <<~YAML)
         name: #{@app}
         prune: #{prune}
         databases: [queue, cable]
         clone_databases: [#{roles}]
+        #{options}
       YAML
     end
 

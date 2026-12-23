@@ -48,10 +48,15 @@ module Railtree
         roles
       end
 
+      # PostgreSQL stops autovacuum workers itself before it copies, renames or
+      # drops a database, so only other sessions make one busy. A user who may
+      # not see a session's type counts it.
       def database(connection, name)
         row = connection.select_one(<<~SQL)
-          SELECT oid, pg_get_userbyid(datdba) = current_user AS owned, pg_stat_get_db_numbackends(oid) AS sessions
-          FROM pg_database WHERE datname = #{connection.quote(name)}
+          SELECT oid, pg_get_userbyid(datdba) = current_user AS owned,
+                 (SELECT count(*) FROM pg_stat_activity
+                   WHERE datid = d.oid AND backend_type IS DISTINCT FROM 'autovacuum worker') AS sessions
+          FROM pg_database d WHERE datname = #{connection.quote(name)}
         SQL
         raise Error, "Another user owns #{name}" if row && !row["owned"]
         row

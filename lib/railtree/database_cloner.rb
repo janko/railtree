@@ -131,10 +131,15 @@ module Railtree
       end
 
       def verify_temporary!(connection, name, oid)
-        info = database(connection, name)
-        unless info && info["oid"] == oid && info["sessions"].zero?
-          raise Error, "Cannot verify temporary database #{name}. Review it manually."
+        # The backend that verified the copy can still be disconnecting.
+        # Wait only for the same owned database. Never terminate sessions.
+        0.upto(20) do |attempt|
+          info = database(connection, name)
+          break unless info && info["oid"] == oid
+          return if info["sessions"].zero?
+          sleep 0.025 if attempt < 20
         end
+        raise Error, "Cannot verify temporary database #{name}. Review it manually."
       end
 
       def template_copy(connection, source, temporary)

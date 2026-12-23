@@ -5,6 +5,9 @@
 - Allow primary cloning with a cleanup callback when the application detaches
   shared resources using `config.railtree.prepare_primary_clone` before setup.
   Unprepared copies remain protected.
+- Wait briefly for PostgreSQL to finish disconnecting from a verified
+  temporary copy. Stop immediately if the database changes, and refuse
+  to publish the copy if connections remain open.
 
 ## 0.2.0
 

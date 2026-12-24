@@ -8,6 +8,40 @@ module Railtree
   class Databases
     include PostgreSQLConnection
 
+    def self.development_roles
+      ActiveRecord::Base.configurations.configs_for(env_name: "development").map(&:name) - ["primary"]
+    end
+
+    def self.track_setup(task)
+      roles = Railtree.config.copy? ? development_roles : Railtree.config.databases
+      new(Railtree.identity, roles:).track_setup(task)
+    end
+
+    def self.reset!
+      raise Error, "Reset requires a linked development checkout" unless Rails.env.development? && Railtree.current
+      configs = ActiveRecord::Base.configurations
+      roles = development_roles
+      unless configs.configs_for(env_name: "test").map(&:name) == ["primary"]
+        raise Error, "Copy strategy resets require a single test primary"
+      end
+      # Check every selected source before any cleanup, even when the
+      # destination exists and ordinary setup would simply keep it.
+      case Railtree.config.database_strategy
+      when "seeded"
+        require_relative "seeded_template"
+        SeededTemplate.new.run("validate")
+      when "clone"
+        require_relative "database_cloner"
+        DatabaseCloner.new.run(validate_only: true)
+      end
+      run("prepare") if Railtree.config.prune?
+      FileUtils.rm_f(Setup.marker_path(Railtree.current, Railtree.config))
+      Registry.new(Railtree.current, Railtree.config).reset do |entry, verify|
+        databases = new(Railtree.identity, roles:, server: entry["server"])
+        databases.drop!(cloned_primary: Registry.primary_clone?(entry), reset: true, &verify)
+      end
+    end
+
     def self.run(action)
       raise Error, "Worktree cleanup requires development" unless Rails.env.development?
       registry = Registry.new(GitWorktree.new(Rails.root), Railtree.config)
@@ -63,7 +97,18 @@ module Railtree
 
     def track_setup(task)
       original = ActiveRecord::Base.connection_db_config
-      return unless register_setup
+      if Railtree.config.prune?
+        return unless register_setup
+      else
+        # Copy setup can include writers outside the supported reset layout.
+        # Never initialize metadata for those or enroll this checkout in pruning.
+        @config = original.configuration_hash
+        begin
+          verify_configuration!
+        rescue Error
+          return
+        end
+      end
 
       # A fresh app may have neither migrations nor a schema dump. Only a
       # successful CREATE issued by this task authorizes initializing metadata.
@@ -83,12 +128,12 @@ module Railtree
       end
     end
 
-    def drop!(cloned_primary: false)
+    def drop!(cloned_primary: false, reset: false)
       raise Error, "Worktree cleanup requires development" unless Rails.env.development?
       original = ActiveRecord::Base.connection_db_config
       @config = original.configuration_hash
       verify_configuration!
-      raise Error, "No recorded PostgreSQL server" unless @server
+      raise Error, "No recorded PostgreSQL server" unless @server || reset
 
       begin
         remaining = inventory
@@ -101,10 +146,13 @@ module Railtree
         callback = Rails.application.config.railtree.before_database_drop
         if callback && remaining.key?(@primary)
           yield
-          verify_environment!(@primary, remaining.fetch(@primary)) do |metadata|
+          oid = remaining.fetch(@primary)
+          verify_environment!(@primary, oid) do |metadata, connection|
             # The cleanup branch may see a different schema's metadata table.
             if cloned_primary || metadata[:railtree_cloned_from]
-              raise Error, "Cannot run before_database_drop on cloned primary #{@primary}. Disable the callback before cleanup."
+              unless prepared_primary?(metadata, connection, oid)
+                raise Error, "Cannot run before_database_drop on cloned primary #{@primary}. Cannot verify clone preparation."
+              end
             end
             invoke_callback(callback)
           end
@@ -131,6 +179,19 @@ module Railtree
     end
 
     private
+      # Check the authorization recorded on this copy, even if the checkout
+      # has since switched strategies or the template has been removed.
+      def prepared_primary?(metadata, connection, oid)
+        source = metadata[:railtree_cloned_from]
+        return false unless source
+
+        options = Rails.application.config.railtree
+        stamp = preparation_stamp(connection, @primary, oid)
+        recorded = metadata[:railtree_prepared_primary]
+        (options.prepare_primary_clone && recorded == stamp) ||
+          (options.seeded_template_safe_to_copy == true && recorded == "seeded:#{source}:#{stamp}")
+      end
+
       def invoke_callback(callback)
         reset_models
         callback.call
@@ -183,8 +244,8 @@ module Railtree
       def targets(connection)
         names = (@development + [ @test ]).map { |name| connection.quote(name) }
         rows = connection.select_rows(<<~SQL)
-          SELECT datname, oid, pg_get_userbyid(datdba) = current_user, pg_stat_get_db_numbackends(oid)
-            FROM pg_database
+          SELECT datname, oid, pg_get_userbyid(datdba) = current_user, #{active_sessions_sql}
+            FROM pg_catalog.pg_database d
            WHERE datname IN (#{names.join(", ")}) OR datname ~ #{connection.quote("^#{@test}_[0-9]+$")}
         SQL
         rows.to_h do |name, oid, owned, sessions|

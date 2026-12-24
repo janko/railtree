@@ -1,6 +1,7 @@
 require "test_helper"
 require "railtree/setup"
 require "railtree/registry"
+require "timeout"
 require_relative "support/postgresql"
 
 class DatabaseClonerTest < Minitest::Test
@@ -58,6 +59,74 @@ class DatabaseClonerTest < Minitest::Test
       assert_equal "busy", client.exec("SELECT token FROM resources").getvalue(0, 0)
     end
     assert_empty run_ok(@linked, "--agent-hook")
+  end
+
+  def test_autovacuum_worker_does_not_block_template_copy_verification_or_archive
+    @admin.close
+    @socket = PostgreSQL.start_cluster(options: "-c autovacuum_naptime=1s")
+    @admin = connection("postgres")
+    write_app(@main)
+    write_app(@linked)
+    enable_cloning
+
+    create(@source, token: "main")
+    start_autovacuum(@source)
+
+    output = run_ok(@linked, "--skip-server")
+    refute_includes output, "pg_dump/pg_restore"
+    assert_match(/FILE_COPY \(clone\)|ordinary template copy/, output)
+    assert_equal "main", token(@target)
+
+    start_autovacuum(@target)
+    target_oid = @admin.exec_params("SELECT oid FROM pg_catalog.pg_database WHERE datname = $1", [@target]).getvalue(0, 0).to_i
+    script = <<~RUBY
+      require "railtree/database_cloner"
+      cloner = Railtree::DatabaseCloner.new
+      cloner.instance_variable_set(:@config, ActiveRecord::Base.connection_db_config.configuration_hash)
+      cloner.send(:connect, "postgres") do |db|
+        cloner.send(:verify_temporary!, db, #{@target.inspect}, #{target_oid})
+      end
+    RUBY
+    run_ok(@linked, "runner", script, script: "bin/rails")
+    assert autovacuum_active?(@target), "expected autovacuum worker to remain active for archive check"
+    run_ok(@linked, "archive")
+    refute_includes names, @target
+    assert_equal "main", token(@source)
+  end
+
+  def test_non_superuser_still_counts_sessions_with_hidden_backend_type
+    role = "#{@app}_user"
+    @admin.exec("CREATE ROLE #{@admin.quote_ident(role)} LOGIN CREATEDB")
+    create(@source, token: "restricted")
+    @admin.exec("ALTER DATABASE #{@admin.quote_ident(@source)} OWNER TO #{@admin.quote_ident(role)}")
+    connection(@source) do |db|
+      db.exec("GRANT ALL ON SCHEMA public TO #{@admin.quote_ident(role)}")
+      db.exec("ALTER TABLE schema_migrations OWNER TO #{@admin.quote_ident(role)}")
+      db.exec("ALTER TABLE ar_internal_metadata OWNER TO #{@admin.quote_ident(role)}")
+      db.exec("ALTER TABLE resources OWNER TO #{@admin.quote_ident(role)}")
+    end
+    [ @main, @linked ].each do |path|
+      yaml = File.join(path, "config/database.yml")
+      File.write(yaml, File.read(yaml).sub("username: rw_test", "username: #{role}"))
+    end
+
+    connection(@source) do
+      PG.connect(host: @socket, hostaddr: "", user: role, port: 5432, dbname: "postgres") do |db|
+        types = db.exec_params("SELECT backend_type FROM pg_catalog.pg_stat_activity WHERE datname = $1", [@source]).column_values(0)
+        assert_equal [nil], types
+      end
+      output = run_ok(@linked, "--skip-server")
+      assert_includes output, "pg_dump/pg_restore"
+      assert_equal "restricted", token(@target)
+    end
+
+    connection(@target) do
+      out, status = run_app(@linked, "archive")
+      refute status.success?, out
+      assert_includes out, "Active connections"
+    end
+    run_ok(@linked, "archive")
+    refute_includes names, @target
   end
 
   def test_copy_preserves_non_utf8_encoding_on_idle_and_busy_sources
@@ -204,15 +273,14 @@ class DatabaseClonerTest < Minitest::Test
     refute table?(@target, "resources")
   end
 
-  def test_reset_rebuilds_from_schema_instead_of_cloning
+  def test_reset_rebuilds_using_the_selected_strategy
     File.unlink(File.join(@linked, "bin/setup"))
     File.write(File.join(@linked, "db/schema.rb"), "ActiveRecord::Schema[8.0].define { create_table :widgets }")
     File.write(File.join(@linked, "db/seeds.rb"), "")
     create(@source, token: "main")
     create(@target, token: "old")
     run_ok(@linked, "--reset", "--skip-server")
-    assert table?(@target, "widgets")
-    refute table?(@target, "resources")
+    assert_equal "main", token(@target)
     assert_equal "main", token(@source)
   end
 
@@ -224,6 +292,63 @@ class DatabaseClonerTest < Minitest::Test
     assert_equal 1, results.count { |out, _| out.include?("Copied #{@source}") }
     assert_equal "setup\n", File.read(@events)
     assert_equal "main", token(@target)
+  end
+
+  def test_preparation_detaches_only_the_new_primary_and_cleanup_can_retry
+    enable_cloning("primary, queue")
+    create(@source, token: "main")
+    create(database("development_queue", nil), token: "jobs")
+    env = { "PREPARE_CLONE" => "yes", "CALLBACK" => "yes" }
+    run_ok(@linked, "--skip-server", env:)
+    assert_equal "detached", token(@target)
+    assert_equal "jobs", token(database("development_queue"))
+    connection(@target) { |db| db.exec("UPDATE resources SET token = 'local'") }
+    run_ok(@linked, "--skip-server", env:)
+    assert_equal "local", token(@target)
+    remove_linked
+    before = names.sort
+    output, status = run_app(@main, "prune", env: env.merge("CALLBACK" => "fail"))
+    refute status.success?, output
+    assert_includes output, "callback failed"
+    assert_equal before, names.sort
+    run_ok(@main, "prune", env:)
+    assert_equal %w[setup setup local local], File.readlines(@events, chomp: true)
+    refute_includes names, @target
+    assert_equal "main", token(@source)
+  end
+
+  def test_failed_preparation_discards_the_temporary_copy
+    create(@source, token: "main")
+    before = names.sort
+    assert_failure(/preparation failed/, env: { "PREPARE_CLONE" => "fail" })
+    assert_failure(/prepare_primary_clone failed/, env: { "PREPARE_CLONE" => "reject" })
+    assert_equal before, names.sort
+    assert_equal "main", token(@source)
+  end
+
+  def test_cleanup_requires_preparation_for_the_same_schema_path
+    create(@source, token: "main")
+    connection(@source) { |db| db.exec("CREATE SCHEMA alternate") }
+    env = { "PREPARE_CLONE" => "yes", "CALLBACK" => "yes" }
+    run_ok(@linked, "--skip-server", env:)
+    yaml = File.join(@linked, "config/database.yml")
+    File.write(yaml, File.read(yaml).sub("primary:", "primary:\n    schema_search_path: alternate,public"))
+    output, status = run_app(@linked, "archive", env:)
+    refute status.success?, output
+    assert_includes output, "Cannot run before_database_drop"
+    assert_equal "detached", token(@target)
+    assert_equal "setup\n", File.read(@events)
+  end
+
+  def test_adding_preparation_later_does_not_authorize_an_unprepared_copy
+    create(@source, token: "main")
+    run_ok(@linked, "--skip-server")
+    env = { "PREPARE_CLONE" => "yes", "CALLBACK" => "yes" }
+    output, status = run_app(@linked, "archive", env:)
+    refute status.success?, output
+    assert_includes output, "Cannot run before_database_drop"
+    assert_equal "main", token(@target)
+    assert_equal "setup\n", File.read(@events)
   end
 
   def test_callback_cannot_act_on_a_copy_even_from_a_different_checkout
@@ -304,7 +429,7 @@ class DatabaseClonerTest < Minitest::Test
       File.chmod(0o755, dump)
       assert_failure(/pg_dump or pg_restore failed/, env:)
       File.write(dump, "#!/bin/sh\nkill -INT $PPID\n")
-      assert_failure(/Interrupt|aborted|clone_databases failed/, env:)
+      assert_failure(/Interrupt|aborted|prepare failed/, env:)
       refute_includes names, @target
       assert_empty names.grep(/\Arailtree_clone_/)
       refute File.exist?(Railtree::Setup.marker_path(@tree, config))
@@ -352,7 +477,8 @@ class DatabaseClonerTest < Minitest::Test
         name: #{@app}
         prune: #{prune}
         databases: [queue, cable]
-        clone_databases: [#{roles}]
+        database_strategy: clone
+        clone_roles: [#{roles}]
       YAML
     end
 
@@ -370,5 +496,32 @@ class DatabaseClonerTest < Minitest::Test
 
     def table?(name, table)
       connection(name) { |db| db.exec_params("SELECT to_regclass($1)", [table]).getvalue(0, 0) }
+    end
+
+    def start_autovacuum(name)
+      connection(name) do |db|
+        db.exec(<<~SQL) unless table?(name, "autovacuum_target")
+          CREATE TABLE autovacuum_target (id serial PRIMARY KEY, payload text)
+            WITH (autovacuum_vacuum_threshold = 0, autovacuum_vacuum_scale_factor = 0,
+                  autovacuum_vacuum_cost_delay = 100, autovacuum_vacuum_cost_limit = 1);
+        SQL
+        db.exec(<<~SQL)
+          INSERT INTO autovacuum_target (payload) SELECT md5(i::text) FROM generate_series(1, 10000) i;
+          DELETE FROM autovacuum_target;
+        SQL
+      end
+      Timeout.timeout(15) { sleep 0.05 until autovacuum_active?(name) }
+      backends = @admin.exec_params(
+        "SELECT pg_stat_get_db_numbackends(oid) FROM pg_catalog.pg_database WHERE datname = $1",
+        [name]
+      ).getvalue(0, 0).to_i
+      assert_operator backends, :>=, 1
+    end
+
+    def autovacuum_active?(name)
+      @admin.exec_params(
+        "SELECT 1 FROM pg_catalog.pg_stat_activity WHERE datname = $1 AND backend_type = 'autovacuum worker'",
+        [name]
+      ).ntuples.positive?
     end
 end

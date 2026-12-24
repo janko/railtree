@@ -1,5 +1,37 @@
 # Changelog
 
+## Unreleased
+
+- Ignore PostgreSQL autovacuum workers when checking whether a database is in
+  use during cloning, seeded template operations, and worktree cleanup. Thanks to
+  [Janko Marohnić](https://github.com/janko) for [PR #10](https://github.com/justinko/railtree/pull/10).
+- Read the checkout's port with `Railtree::Server.port` before Rails boots.
+  Requiring `railtree/server` or `railtree/setup` early now lets Rails load
+  the Railtie later in the same process. Thanks to
+  [Janko Marohnić](https://github.com/janko) for [PR #8](https://github.com/justinko/railtree/pull/8).
+- Choose fresh setup, a main checkout clone or a reusable seeded PostgreSQL
+  template with `database_strategy`. Override it per setup with
+  `--database-strategy`. Resets rebuild using the selected strategy.
+- Replace `clone_databases` with `database_strategy: clone` and `clone_roles`.
+  Use `--database-strategy=clone` in place of the installer’s `--clone`.
+- Reuse up to three seeded PostgreSQL templates across branches per repository,
+  app name and cluster. A fourth fingerprint replaces the least recently used
+  template. Allow room for a temporary replacement and each checkout copy.
+  `template:status` shows cache usage, `template:refresh` rebuilds the current
+  fingerprint and `template:remove` clears all verified templates.
+- Set `config.railtree.seeded_template_safe_to_copy = true` to allow cleanup
+  without a preparation hook when reusable seeds have no shared resource
+  references. Main database clones still require the hook for cleanup callbacks.
+
+## 0.2.1
+
+- Allow primary cloning with a cleanup callback when the application detaches
+  shared resources using `config.railtree.prepare_primary_clone` before setup.
+  Unprepared copies remain protected.
+- Wait briefly for PostgreSQL to finish disconnecting from a verified
+  temporary copy. Stop immediately if the database changes, and refuse
+  to publish the copy if connections remain open.
+
 ## 0.2.0
 
 - Opt into copying the main checkout's local PostgreSQL development data with

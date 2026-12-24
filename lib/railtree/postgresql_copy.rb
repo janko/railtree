@@ -48,7 +48,7 @@ module Railtree
         # the message text when the server uses untranslated diagnostics.
         if !connection.select_value("SELECT 1 FROM pg_settings WHERE name = 'file_copy_method' AND 'clone' = ANY(enumvals)")
           reason = "clone unavailable"
-        elsif !%w[C POSIX].include?(connection.select_value("SHOW lc_messages"))
+        elsif !untranslated_messages?(connection)
           reason = "localized diagnostics"
         else
           connection.execute("SET file_copy_method = clone")
@@ -67,6 +67,17 @@ module Railtree
         # A session can connect between our inventory and CREATE DATABASE.
         raise unless error.cause.is_a?(PG::ObjectInUse)
         nil
+      end
+
+      # Most servers translate messages by default. Changing that for this
+      # session needs a superuser or a granted SET privilege.
+      def untranslated_messages?(connection)
+        return true if %w[C POSIX].include?(connection.select_value("SHOW lc_messages"))
+        connection.execute("SET lc_messages = 'C'")
+        true
+      rescue ActiveRecord::StatementInvalid => error
+        raise unless error.cause.is_a?(PG::InsufficientPrivilege)
+        false
       end
 
       # PostgreSQL reports ENOTSUP from clone_file as an internal error.

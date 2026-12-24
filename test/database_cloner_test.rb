@@ -183,7 +183,7 @@ class DatabaseClonerTest < Minitest::Test
     assert_equal locale(@source), locale(@target)
   end
 
-  def test_localized_diagnostics_use_an_ordinary_template_without_attempting_file_copy
+  def test_localized_diagnostics_are_switched_off_for_the_copy_when_permitted
     create(@source, token: "main")
     File.open(File.join(@linked, "config/application.rb"), "a") do |file|
       file.puts <<~'RUBY'
@@ -196,14 +196,72 @@ class DatabaseClonerTest < Minitest::Test
           end
 
           def execute(sql, ...)
-            raise "Unexpected clone attempt" if sql.include?("STRATEGY = FILE_COPY") || sql == "SET file_copy_method = clone"
-            super
+            if sql == "SET lc_messages = 'C'"
+              File.open(ENV.fetch("EVENTS"), "a") { |io| io.puts "untranslated" }
+              sql = "DO $$ BEGIN RAISE insufficient_privilege; END $$" if ENV["UNPRIVILEGED"]
+            elsif ENV["UNPRIVILEGED"] && (sql.include?("STRATEGY = FILE_COPY") || sql == "SET file_copy_method = clone")
+              raise "Unexpected clone attempt"
+            elsif sql.start_with?("SET file_copy_method")
+              return
+            end
+            super(sql, ...)
           end
         end
         ActiveRecord::ConnectionAdapters::PostgreSQLAdapter.prepend(LocalizedPostgres)
       RUBY
     end
-    assert_includes run_ok(@linked, "--skip-server"), "ordinary template copy (localized diagnostics)"
+    output = run_ok(@linked, "--skip-server", env: { "UNPRIVILEGED" => "1" })
+    assert_includes output, "ordinary template copy (localized diagnostics)"
+    assert_equal "main", token(@target)
+
+    @admin.exec("DROP DATABASE #{@target}")
+    assert_match(/FILE_COPY \(clone\)|filesystem cloning unsupported/, run_ok(@linked, "--skip-server"))
+    assert_equal "untranslated\nsetup\nuntranslated\nsetup\n", File.read(@events)
+    assert_equal "main", token(@target)
+  end
+
+  def test_non_superuser_needs_set_privilege_to_switch_localized_diagnostics
+    role = "#{@app}_locale_user"
+    @admin.exec("CREATE ROLE #{@admin.quote_ident(role)} LOGIN CREATEDB")
+    create(@source, token: "main")
+    @admin.exec("ALTER DATABASE #{@admin.quote_ident(@source)} OWNER TO #{@admin.quote_ident(role)}")
+    connection(@source) do |db|
+      db.exec("GRANT ALL ON SCHEMA public TO #{@admin.quote_ident(role)}")
+      db.exec("ALTER TABLE schema_migrations OWNER TO #{@admin.quote_ident(role)}")
+      db.exec("ALTER TABLE ar_internal_metadata OWNER TO #{@admin.quote_ident(role)}")
+      db.exec("ALTER TABLE resources OWNER TO #{@admin.quote_ident(role)}")
+    end
+    [ @main, @linked ].each do |path|
+      yaml = File.join(path, "config/database.yml")
+      File.write(yaml, File.read(yaml).sub("username: rw_test", "username: #{role}"))
+    end
+    File.open(File.join(@linked, "config/application.rb"), "a") do |file|
+      file.puts <<~'RUBY'
+        require "active_record/connection_adapters/postgresql_adapter"
+        module LocalizedRolePostgres
+          def select_value(sql, ...)
+            return 1 if sql.to_s.include?("name = 'file_copy_method'")
+            return "de_DE.UTF-8" if sql == "SHOW lc_messages"
+            super
+          end
+
+          def execute(sql, ...)
+            return if sql.start_with?("SET file_copy_method")
+            super
+          end
+        end
+        ActiveRecord::ConnectionAdapters::PostgreSQLAdapter.prepend(LocalizedRolePostgres)
+      RUBY
+    end
+
+    output = run_ok(@linked, "--skip-server")
+    assert_includes output, "ordinary template copy (localized diagnostics)"
+    assert_equal "main", token(@target)
+
+    @admin.exec("DROP DATABASE #{@admin.quote_ident(@target)}")
+    @admin.exec("GRANT SET ON PARAMETER lc_messages TO #{@admin.quote_ident(role)}")
+    output = run_ok(@linked, "--skip-server")
+    assert_match(/FILE_COPY \(clone\)|filesystem cloning unsupported/, output)
     assert_equal "main", token(@target)
   end
 

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Switch `lc_messages` to `C` for PostgreSQL copy sessions when permitted so
+  copy-on-write cloning works on servers with localized default diagnostics.
+  Thanks to [Janko Marohnić](https://github.com/janko) for
+  [PR #12](https://github.com/justinko/railtree/pull/12).
 - Ignore PostgreSQL autovacuum workers when checking whether a database is in
   use during cloning, seeded template operations, and worktree cleanup. Thanks to
   [Janko Marohnić](https://github.com/janko) for [PR #10](https://github.com/justinko/railtree/pull/10).

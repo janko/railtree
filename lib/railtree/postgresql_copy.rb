@@ -21,8 +21,9 @@ module Railtree
 
       def database(connection, name)
         row = connection.select_one(<<~SQL)
-          SELECT oid, pg_get_userbyid(datdba) = current_user AS owned, pg_stat_get_db_numbackends(oid) AS sessions
-          FROM pg_database WHERE datname = #{connection.quote(name)}
+          SELECT oid, pg_get_userbyid(datdba) = current_user AS owned,
+                 #{active_sessions_sql} AS sessions
+          FROM pg_catalog.pg_database d WHERE datname = #{connection.quote(name)}
         SQL
         raise Error, "Another user owns #{name}" if row && !row["owned"]
         row

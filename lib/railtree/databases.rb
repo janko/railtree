@@ -244,8 +244,8 @@ module Railtree
       def targets(connection)
         names = (@development + [ @test ]).map { |name| connection.quote(name) }
         rows = connection.select_rows(<<~SQL)
-          SELECT datname, oid, pg_get_userbyid(datdba) = current_user, pg_stat_get_db_numbackends(oid)
-            FROM pg_database
+          SELECT datname, oid, pg_get_userbyid(datdba) = current_user, #{active_sessions_sql}
+            FROM pg_catalog.pg_database d
            WHERE datname IN (#{names.join(", ")}) OR datname ~ #{connection.quote("^#{@test}_[0-9]+$")}
         SQL
         rows.to_h do |name, oid, owned, sessions|

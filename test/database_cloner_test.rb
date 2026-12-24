@@ -1,6 +1,7 @@
 require "test_helper"
 require "railtree/setup"
 require "railtree/registry"
+require "timeout"
 require_relative "support/postgresql"
 
 class DatabaseClonerTest < Minitest::Test
@@ -58,6 +59,74 @@ class DatabaseClonerTest < Minitest::Test
       assert_equal "busy", client.exec("SELECT token FROM resources").getvalue(0, 0)
     end
     assert_empty run_ok(@linked, "--agent-hook")
+  end
+
+  def test_autovacuum_worker_does_not_block_template_copy_verification_or_archive
+    @admin.close
+    @socket = PostgreSQL.start_cluster(options: "-c autovacuum_naptime=1s")
+    @admin = connection("postgres")
+    write_app(@main)
+    write_app(@linked)
+    enable_cloning
+
+    create(@source, token: "main")
+    start_autovacuum(@source)
+
+    output = run_ok(@linked, "--skip-server")
+    refute_includes output, "pg_dump/pg_restore"
+    assert_match(/FILE_COPY \(clone\)|ordinary template copy/, output)
+    assert_equal "main", token(@target)
+
+    start_autovacuum(@target)
+    target_oid = @admin.exec_params("SELECT oid FROM pg_catalog.pg_database WHERE datname = $1", [@target]).getvalue(0, 0).to_i
+    script = <<~RUBY
+      require "railtree/database_cloner"
+      cloner = Railtree::DatabaseCloner.new
+      cloner.instance_variable_set(:@config, ActiveRecord::Base.connection_db_config.configuration_hash)
+      cloner.send(:connect, "postgres") do |db|
+        cloner.send(:verify_temporary!, db, #{@target.inspect}, #{target_oid})
+      end
+    RUBY
+    run_ok(@linked, "runner", script, script: "bin/rails")
+    assert autovacuum_active?(@target), "expected autovacuum worker to remain active for archive check"
+    run_ok(@linked, "archive")
+    refute_includes names, @target
+    assert_equal "main", token(@source)
+  end
+
+  def test_non_superuser_still_counts_sessions_with_hidden_backend_type
+    role = "#{@app}_user"
+    @admin.exec("CREATE ROLE #{@admin.quote_ident(role)} LOGIN CREATEDB")
+    create(@source, token: "restricted")
+    @admin.exec("ALTER DATABASE #{@admin.quote_ident(@source)} OWNER TO #{@admin.quote_ident(role)}")
+    connection(@source) do |db|
+      db.exec("GRANT ALL ON SCHEMA public TO #{@admin.quote_ident(role)}")
+      db.exec("ALTER TABLE schema_migrations OWNER TO #{@admin.quote_ident(role)}")
+      db.exec("ALTER TABLE ar_internal_metadata OWNER TO #{@admin.quote_ident(role)}")
+      db.exec("ALTER TABLE resources OWNER TO #{@admin.quote_ident(role)}")
+    end
+    [ @main, @linked ].each do |path|
+      yaml = File.join(path, "config/database.yml")
+      File.write(yaml, File.read(yaml).sub("username: rw_test", "username: #{role}"))
+    end
+
+    connection(@source) do
+      PG.connect(host: @socket, hostaddr: "", user: role, port: 5432, dbname: "postgres") do |db|
+        types = db.exec_params("SELECT backend_type FROM pg_catalog.pg_stat_activity WHERE datname = $1", [@source]).column_values(0)
+        assert_equal [nil], types
+      end
+      output = run_ok(@linked, "--skip-server")
+      assert_includes output, "pg_dump/pg_restore"
+      assert_equal "restricted", token(@target)
+    end
+
+    connection(@target) do
+      out, status = run_app(@linked, "archive")
+      refute status.success?, out
+      assert_includes out, "Active connections"
+    end
+    run_ok(@linked, "archive")
+    refute_includes names, @target
   end
 
   def test_copy_preserves_non_utf8_encoding_on_idle_and_busy_sources
@@ -414,5 +483,32 @@ class DatabaseClonerTest < Minitest::Test
 
     def table?(name, table)
       connection(name) { |db| db.exec_params("SELECT to_regclass($1)", [table]).getvalue(0, 0) }
+    end
+
+    def start_autovacuum(name)
+      connection(name) do |db|
+        db.exec(<<~SQL) unless table?(name, "autovacuum_target")
+          CREATE TABLE autovacuum_target (id serial PRIMARY KEY, payload text)
+            WITH (autovacuum_vacuum_threshold = 0, autovacuum_vacuum_scale_factor = 0,
+                  autovacuum_vacuum_cost_delay = 100, autovacuum_vacuum_cost_limit = 1);
+        SQL
+        db.exec(<<~SQL)
+          INSERT INTO autovacuum_target (payload) SELECT md5(i::text) FROM generate_series(1, 10000) i;
+          DELETE FROM autovacuum_target;
+        SQL
+      end
+      Timeout.timeout(15) { sleep 0.05 until autovacuum_active?(name) }
+      backends = @admin.exec_params(
+        "SELECT pg_stat_get_db_numbackends(oid) FROM pg_catalog.pg_database WHERE datname = $1",
+        [name]
+      ).getvalue(0, 0).to_i
+      assert_operator backends, :>=, 1
+    end
+
+    def autovacuum_active?(name)
+      @admin.exec_params(
+        "SELECT 1 FROM pg_catalog.pg_stat_activity WHERE datname = $1 AND backend_type = 'autovacuum worker'",
+        [name]
+      ).ntuples.positive?
     end
 end

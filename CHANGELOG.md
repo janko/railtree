@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Ignore PostgreSQL autovacuum workers when checking whether a database is in
+  use during cloning, seeded template operations, and worktree cleanup. Thanks to
+  [Janko Marohnić](https://github.com/janko) for [PR #10](https://github.com/justinko/railtree/pull/10).
 - Read the checkout's port with `Railtree::Server.port` before Rails boots.
   Requiring `railtree/server` or `railtree/setup` early now lets Rails load
   the Railtie later in the same process. Thanks to

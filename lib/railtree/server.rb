@@ -1,5 +1,5 @@
 require "socket"
-require_relative "../railtree"
+require_relative "core"
 
 module Railtree
   module Server
@@ -11,6 +11,11 @@ module Railtree
         check_port(port)
         exec({ "PORT" => port.to_s }, *command)
       end
+    end
+
+    # The port of the checkout at root, for a launcher that binds it itself.
+    def self.port(root = Dir.pwd)
+      Config.load(root).port(GitWorktree.new(root))
     end
 
     def self.check_port(port)

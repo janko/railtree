@@ -116,6 +116,33 @@ class RailtieTest < Minitest::Test
     end
   end
 
+  def test_a_launcher_can_read_the_port_before_rails_loads
+    identity = Railtree::GitWorktree.new(@linked).identity
+    result = boot(@linked, "LAUNCHER" => "server", "PORTLESS_URL" => "https://review.example.test:8443")
+
+    assert_equal "session_id_#{identity}", result.fetch("cookie")
+    assert_equal "_dummy_session_#{identity}", result.fetch("session_key")
+    assert_includes 10_000...30_000, result.fetch("launcher_port")
+    expected = { "host" => "review.example.test", "protocol" => "https", "port" => 8443 }
+    assert_equal expected, result.fetch("route_url_options")
+    assert_equal expected, result.fetch("mailer_url_options")
+  end
+
+  def test_early_setup_require_leaves_the_railtie_for_rails
+    identity = Railtree::GitWorktree.new(@linked).identity
+    result = boot(@linked, "LAUNCHER" => "setup")
+    assert_equal "_dummy_session_#{identity}", result.fetch("session_key")
+  end
+
+  def test_launcher_uses_the_main_default_and_validates_explicit_ports
+    assert_equal 3000, boot(@main, "LAUNCHER" => "server").fetch("launcher_port")
+    assert_equal 4100, boot(@linked, "LAUNCHER" => "server", "PORT" => "4100").fetch("launcher_port")
+
+    output, status = boot_process(@linked, "LAUNCHER" => "server", "PORT" => "65536")
+    refute status.success?, output
+    assert_includes output, "PORT must be between 1 and 65535"
+  end
+
   def test_production_does_not_inspect_git
     result = boot(@linked, "RAILS_ENV" => "production", "GIT_DIR" => "/nonexistent")
 
@@ -158,8 +185,16 @@ class RailtieTest < Minitest::Test
 
     def boot_process(path, variables)
       environment = { "RAILS_ENV" => "development", "DATABASE_URL" => nil, "QUEUE_DATABASE_URL" => nil,
-        "PORTLESS_URL" => "https://app.localhost", "SECRET_KEY_BASE" => "test" }.merge(variables)
+        "PORT" => nil, "PORTLESS_URL" => "https://app.localhost", "SECRET_KEY_BASE" => "test" }.merge(variables)
       script = <<~'RUBY'
+        case ENV["LAUNCHER"]
+        when "setup"
+          require "railtree/setup"
+        when "server"
+          require "railtree/server"
+          launcher_port = Railtree::Server.port(ARGV.fetch(0))
+          ENV["PORT"] = launcher_port.to_s
+        end
         require "rails"
         require "active_record/railtie"
         require "action_controller/railtie"
@@ -204,6 +239,7 @@ class RailtieTest < Minitest::Test
           "expiry" => Rails.application.config.session_options&.dig(:expire_after),
           "session_key" => Rails.application.config.session_options&.dig(:key),
           "worktree" => Railtree.current&.identity,
+          "launcher_port" => launcher_port,
           "app_worktree" => Rails.application.config.x.worktree,
           "mailer_url_options" => ActionMailer::Base.default_url_options,
           "route_url_options" => Rails.application.routes.default_url_options,

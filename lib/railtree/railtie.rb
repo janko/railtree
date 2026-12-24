@@ -49,23 +49,34 @@ module Railtree
     rake_tasks do
       next unless ENV["RAILTREE_SETUP"]
 
-      task "railtree:clone_databases" => "db:load_config" do
-        unless Rails.env.development? && Railtree.current && ENV["RAILTREE_SETUP"] == Railtree.identity
-          abort "Database cloning requires a linked development checkout"
+      require_relative "setup"
+      (Setup::TEMPLATE_ACTIONS + %w[prepare reset]).each do |action|
+        task "railtree:#{action}" => "db:load_config" do
+          unless Rails.env.development? && Railtree.current && ENV["RAILTREE_SETUP"] == Railtree.identity
+            abort "Database copying requires a linked development checkout"
+          end
+          if action == "reset"
+            require_relative "databases"
+            Databases.reset!
+          elsif action == "prepare" && Railtree.config.database_strategy == "clone"
+            require_relative "database_cloner"
+            DatabaseCloner.new.run
+          else
+            require_relative "seeded_template"
+            SeededTemplate.new.run(action == "prepare" ? nil : action.delete_prefix("template:"))
+          end
+        rescue Railtree::Error => error
+          abort error.message
         end
-        require_relative "database_cloner"
-        Railtree::DatabaseCloner.new.run
-      rescue Railtree::Error => error
-        abort error.message
       end
 
       task = (Rake.application.top_level_tasks & %w[db:prepare db:reset]).first
       next unless task
 
       Rake::Task.define_task("db:load_config") do
-        if Railtree.current && Railtree.config.prune? && ENV["RAILTREE_SETUP"] == Railtree.identity
+        if Railtree.current && ENV["RAILTREE_SETUP"] == Railtree.identity && (Railtree.config.prune? || Railtree.config.copy?)
           require_relative "databases"
-          Databases.new(Railtree.identity).track_setup(Rake::Task[task])
+          Databases.track_setup(Rake::Task[task])
         end
       end
     end

@@ -25,10 +25,9 @@ The installer adds `config/railtree.yml` and an executable `bin/worktree`. It le
 files in place, including `bin/dev`, `bin/setup`, and `config/database.yml`. Commit the Gemfile,
 lockfile, and generated files so they're available in new worktrees.
 
-Upgrading from `config/worktree.yml`? Move your settings to the
-[nested configuration](#configuration) in `config/railtree.yml` before booting
-Rails. Railtree stops setup and linked development and test boots if it finds
-only the old file.
+Railtree scopes Redis caches, Redis-backed Action Cable channels and Active Job
+queues by default. If you run separate workers, [configure their subscriptions](#redis-background-jobs-and-action-cable)
+before starting them.
 
 ```sh
 git worktree add -b feature ../myapp-feature
@@ -37,13 +36,28 @@ bin/worktree
 ```
 
 Railtree prepares the checkout, prints its URL, and starts your existing `bin/dev` or falls back
-to `bin/rails server`. The default uses localhost and a stable port in `server.port_range`
+to `bin/rails server`. Linked worktrees use a URL like `http://feature-a1b2c3d4.shop.localhost:13452`
+and a stable port in `server.port_range`
 (`10000..29999` by default) for each linked app. The main checkout defaults to 3000. Override a
 collision with `PORT=4100 bin/worktree`. Your launcher needs to honor `PORT`. Run
 `bin/worktree server` to start again without setup.
 
 For a monorepo, install and run Railtree in each Rails app directory. Use a distinct
 `--app-name` per app. Linked files come from the same subdirectory in the main checkout.
+
+Use the printed URL in each tab. Host-only cookies, including the separate signed
+`session_id` cookie used by Rails authentication, stay on that hostname. Cookies
+with an explicit parent domain can still be shared. If your client cannot resolve
+subdomains of localhost, set `server.hostname: localhost` and use
+`Railtree.suffixed(:session_id)` consistently when reading, setting and deleting
+application cookies. Different ports alone share cookies. Portless takes precedence
+when enabled.
+
+For secondary servers, list service names in `server.services`. For example,
+`services: [vite, api-docs]` exports `VITE_PORT` and `API_DOCS_PORT` to your
+launcher. Supply those variables to override the defaults. Railtree checks
+for duplicate and occupied ports before launch. Your processes still have to
+bind them. Portless allocates its own primary port.
 
 ### Read ports before Rails boots
 
@@ -82,7 +96,7 @@ No edits to a standard Rails database configuration are required.
 | No Active Record | The generator sets `database: false` and Railtree skips its database tasks. |
 
 Specify an adapter and database in each development and test configuration. Connection URLs
-can supply credentials and hosts. A URL that changes the target name or adapter stops boot.
+can supply credentials and hosts. By default, a URL that changes the target name or adapter stops boot.
 URL-only configurations need explicit database settings. If you handle isolation yourself,
 set `database: false`. This skips implicit `bin/setup` and database tasks and rejects
 `bin/worktree reset`. Use `setup.command` for any preparation your app still needs.
@@ -125,7 +139,32 @@ QUEUE_DATABASE_URL=postgresql://localhost/scratch_jobs \
   bin/worktree exec --roles=primary,queue runner 'puts Order.count'
 ```
 
-`console`, `runner`, and `dbconsole` support overrides, in development or test
+#### Use native Rails commands
+
+To use `bin/rails` directly, list the roles that may accept database URLs in
+`config/railtree.yml`. The default is an empty list. No binstub changes are needed.
+
+```yaml
+database:
+  url_overrides: [primary, queue]
+```
+
+```sh
+DATABASE_URL=postgresql://localhost/scratch bin/rails console
+PRIMARY_DATABASE_URL=postgresql://reader@replica.example.test/reporting \
+  bin/rails runner 'puts Order.count'
+QUEUE_DATABASE_URL=postgresql://localhost/scratch_jobs bin/rails dbconsole --database=queue
+```
+
+Railtree checks each listed role for a URL containing a database name. It warns
+on stderr with the selected roles. **Exported URLs apply to every matching
+invocation**, so prefer inline assignments. `PRIMARY_DATABASE_URL` takes precedence
+over `DATABASE_URL`. To select roles explicitly, use `bin/worktree exec` as above.
+Its selection is independent of `database.url_overrides`.
+
+#### How overrides work
+
+`console`, `runner`, and `dbconsole` support overrides in development or test
 (`runner -e test`). Each selected role must already have an adapter and database
 in the active environment in `config/database.yml`. Use the same PostgreSQL,
 mysql2, or Trilogy adapter and omit an explicit `url:` on that role. PostgreSQL
@@ -134,14 +173,17 @@ the override URL replaces the socket inherited from `database.yml`. Replica
 and external database protections still apply. Other roles keep their usual
 targets, including any separate reader for the original writer.
 
-Railtree removes the selected URL variables from the command's environment
-before loading Rails. A fresh command uses normal isolation again. Keep URLs
-inline since an exported URL can still conflict on the next boot. If you only
-need a host or credentials, omit the database name and use ordinary Rails
-commands, for example `DATABASE_URL=postgresql://localhost bin/rails console`.
+Railtree removes the selected URL variables from the command's environment and
+Bundler's saved environment so child processes don't inherit them, even inside
+`Bundler.with_unbundled_env`. If Bundler would restore a selected URL, Railtree
+stops the command. The parent shell keeps its exported variables.
+
+If you only need a host or credentials, omit the database name and use ordinary
+Rails commands, for example `DATABASE_URL=postgresql://localhost bin/rails console`.
 
 Railtree excludes selected roles from database tasks and blocks Rails task
-loading and worktree database management during the command. Run migrations,
+loading and worktree database management during the command. Servers, tests,
+and Rake tasks keep normal worktree isolation. Run migrations,
 seeds, tests, setup, resets, copying, template maintenance, and cleanup separately.
 For linked setup and for archive or prune, remove database names and task or
 replica settings from environment URLs before starting.
@@ -309,7 +351,7 @@ Railtree::SeededTemplate.prepare!(
   primary: primary,
   destination: "library_#{Railtree.identity}_development",
   name: "library",
-  seed_dependencies: ["data/books.csv"]
+  dependencies: ["data/books.csv"]
 )
 ```
 
@@ -332,11 +374,12 @@ database:
   clone:
     roles: [primary] # Optional, defaults to [primary]
     on_busy: fail    # fail (default), dump or snapshot
+    copy_uploads: true # Copy local Active Storage files with the primary
 ```
 
 Cloning is off by default. Leave queue and cache databases off `database.clone.roles`
 to avoid replaying jobs or copying stale entries. Copied rows can still point to shared
-external resources. Railtree leaves uploaded files and Redis data alone.
+external resources, including objects in remote storage. Railtree leaves Redis data alone.
 
 In a linked checkout, `bin/worktree setup` and agent setup hooks copy each missing
 destination before normal setup runs the branch's migrations. If the source doesn't
@@ -388,19 +431,47 @@ Rails development metadata in the source. For `myapp_development`, use
 a different name. The connecting user must own the source, be able to create
 databases, connect to `postgres`, and read `pg_catalog.pg_control_system()`.
 
+### Local Active Storage uploads
+
+Rails already keeps `storage/` and `tmp/` separate when they live under each
+checkout's `Rails.root`. A database clone also needs the files behind its
+attachment records. When Railtree clones the development primary, it copies
+the local files referenced by the cloned Active Storage blobs, including
+tracked variants. Edits and deletions in either checkout stay local.
+
+Railtree reads the configured blob table and uses the worktree's Disk service
+configuration to find the same app-relative paths in the main checkout. For a
+Mirror service, it follows the primary that Rails uses for downloads. It skips
+remote services, secondary mirrors, unrelated files, and caches. Allow space for a full
+copy even on filesystems that support copy-on-write. Set
+`database.clone.copy_uploads: false` to handle uploads yourself.
+
+If neither checkout has the file, setup warns and continues. If only the
+worktree has it, Railtree keeps it only when its size and checksum match the
+blob record. A missing checksum in this case stops setup. Copy errors, symlinks,
+disk roots outside the app, and conflicting files also stop setup. Move
+conflicting files aside before retrying.
+
+Rerunning setup keeps an existing database and skips copying. On
+`bin/worktree reset`, Railtree checks the prepared temporary clone for upload
+conflicts before dropping any checkout databases. It then fills in missing
+local files and publishes that same clone.
+
+### Preparing a cloned primary
+
 If your application uses `before_database_drop`, provide `prepare_primary_clone`
 to clear references to resources owned by the source.
 
 ```ruby
 # config/environments/development.rb
-config.railtree.prepare_primary_clone = ->(connection) {
+config.railtree.prepare_primary_clone = ->(connection, _target) {
   connection.execute("UPDATE photos SET storage_key = NULL")
 }
-config.railtree.before_database_drop = -> { Photo.delete_stored_images }
+config.railtree.before_database_drop = ->(_connection, _target) { Photo.delete_stored_images }
 ```
 
 Railtree runs `prepare_primary_clone` once on the verified temporary primary,
-before renaming it or running migrations. Use the supplied connection and
+before copying uploads, renaming it, or running migrations. Use the supplied connection and
 the source schema. Avoid model callbacks and external side effects. Raise or
 return `false` to discard the copy and stop setup.
 
@@ -410,7 +481,7 @@ Railtree suffixes the configured session key in linked development checkouts. It
 session store and cookie options and skips API-only apps and disabled sessions.
 
 - `Railtree.suffixed(:session_id)` — appends the worktree identity in linked development checkouts (preserving `Symbol` vs `String`).
-- `Railtree.namespace("cache", separator: ":")` — appends the worktree identity in linked development and test checkouts for Redis keys, cache prefixes, or job queues (returns the input unchanged on main and production).
+- `Railtree.namespace("cart", separator: ":")` — prefixes a custom key with the app, checkout and environment, e.g. `shop_main_development:cart`. Returns the original key outside configured development and test apps.
 - `Railtree.linked?` / `Railtree.current` / `Railtree.identity` — inspect the current worktree.
 - `Railtree.port` / `Railtree.port(:vite)` — deterministic local ports (usable before Rails boots).
 - `Railtree.app_url` / `Railtree.url_options` / `Railtree.service_name` — inspect resolved URLs.
@@ -424,6 +495,73 @@ config.railtree.urls = false           # Keep existing route, host, and mailer s
 config.railtree.mailer_urls = false    # Keep only the mailer settings
 config.railtree.session_cookie = false # Keep the session key unchanged
 ```
+
+### Redis, background jobs and Action Cable
+
+Railtree enables `isolation.cache`, `isolation.action_cable` and `isolation.active_job`
+in development and test, including on main. A configuration with only `name`
+gets all three. Set an individual option to `false` if your app handles that
+resource separately.
+
+`Railtree.resource_namespace` combines the app name, checkout identity and
+environment. For example, development might use `shop_feature_a1b2c3d4_development`
+and main uses `shop_main_development`. It returns `nil` outside configured
+development and test apps. Branch switches preserve the namespace.
+
+| Resource | Behavior when enabled |
+| --- | --- |
+| Rails `:redis_cache_store` | Prefixes the existing namespace, including callable namespaces. Main gets its own scope so a normal `Rails.cache.clear` there preserves linked caches. |
+| Action Cable with Redis | Prefixes the configured channel prefix for publishers and subscribers. |
+| Active Job | Prepends the scope to the existing queue prefix using the configured delimiter. |
+| Solid Cache, Solid Queue and Solid Cable | Use managed checkout-local database roles. Verify any custom connections separately. |
+| Memory and file caches | Keep the existing stores. Place writable files under the checkout. |
+
+Restart all processes together after changing these settings. Previous cache
+keys and queued jobs remain under their original names. Avoid global Redis
+flushes, explicit cache namespace overrides, and workers that subscribe to
+every queue on a shared backend.
+
+**Worker setup.** Configure each worker to subscribe to the same queues as
+its producers. Drain or migrate outstanding jobs before changing queue names.
+For example, pass these names to a worker that accepts a list of queues after
+Rails boots.
+
+```ruby
+queues = %i[default reports].map { |name| Railtree.queue_name(name) }
+```
+
+For an external launcher, `bin/rails runner 'puts Railtree.queue_name(:reports)'`
+prints the resolved queue name. Check class-specific queue overrides and jobs
+submitted directly through your backend. Railtree cannot verify which workers
+are running.
+
+### Application-owned resources
+
+Use the resource namespace in custom Redis keys, search indexes and sandbox
+accounts. Route development email to a local sink and configure separate webhook
+destinations. A copied database can contain real external identifiers. Review
+those references in `prepare_primary_clone` before publishing the copy.
+
+To provision a sandbox after successful preparation, set `setup.provision: true`
+and define the callback in `config/environments/development.rb`. This opts into
+one more Rails boot during linked development setup.
+
+```ruby
+config.railtree.after_setup = ->(target) {
+  Sandbox.ensure_exists(target.resource_namespace)
+}
+config.railtree.before_database_drop = ->(connection, target) {
+  Sandbox.release(target.resource_namespace)
+}
+```
+
+Make both operations safe to retry. Raising or returning `false` from
+`after_setup` leaves setup incomplete. Raise on cleanup failure. The drop
+callback runs only during verified PostgreSQL cleanup or copy resets with an
+existing primary. For other workflows, arrange separate cleanup. Both
+`before_database_drop` and `prepare_primary_clone` receive `(connection, target)`.
+The target exposes `app`, `identity`, `environment` and `resource_namespace`. During prune,
+use the supplied target. The calling process may belong to another checkout.
 
 ## Optional integrations
 
@@ -449,11 +587,19 @@ Set options in an existing `config/railtree.yml` directly.
 name: myapp
 
 server:
+  hostname: worktree # or localhost
+  services: [] # e.g. [vite]
   portless: false
   port_range: [10000, 29999]
   # command: [bin/foreman, start, -f, Procfile.dev]
 
+isolation:
+  cache: true
+  action_cable: true
+  active_job: true
+
 setup:
+  provision: false
   link_files: [config/master.key]
   require_master_key: false
   seed: false
@@ -464,9 +610,11 @@ database: # or `database: false` to disable isolation
   strategy: fresh # fresh | clone | seeded
   prune: false
   external: []
+  url_overrides: [] # Roles allowed to use database URLs in Rails console, runner, and dbconsole
   # clone:
   #   roles: [primary]
   #   on_busy: fail # fail | dump | snapshot
+  #   copy_uploads: true
   # seeded:
   #   seed_file: db/railtree_seeds.rb
   #   dependencies: []
@@ -491,8 +639,10 @@ bin/worktree prune [--dry-run]                remove (or preview) registered orp
 bin/worktree archive                          remove this linked checkout's databases
 bin/worktree template status|refresh|remove   inspect, rebuild, or clear templates and snapshots
 bin/worktree exec [--roles=R] console|runner|dbconsole [args...]
+bin/worktree adopt IDENTITY                   accept reviewed data at a reused path
+bin/worktree doctor [--json] [--strict]       check database and service isolation
 bin/worktree info [--json]                    print identity, port, URL, and database estimates
-bin/worktree hook [claude]                    set up a linked worktree once; no-op elsewhere
+bin/worktree hook                             set up a linked worktree once; no-op elsewhere
 bin/worktree version                          print Railtree version
 bin/worktree help                             show usage
 ```
@@ -504,6 +654,40 @@ custom database names can differ from these estimates.
 `bin/worktree hook` sends progress to stderr and a summary (identity, URL) to stdout, which
 Claude Code adds to the session context. Each app records successful setup under
 `<git_dir>/railtree/<app>/setup`. The hook skips apps already set up by Orca, Codex, or by hand.
+
+### Check isolation
+
+Run `bin/worktree doctor` before starting servers. It checks checkout ownership,
+port availability and resolved Rails configuration. It boots the app through
+`bin/rails runner` without calling setup, provisioning or cleanup. Your normal
+initializers still run. The report omits application output and connection URLs.
+Use `RAILS_ENV=test bin/worktree doctor` to check test-specific overrides.
+
+Errors exit nonzero. Warnings include shared or unknown settings and ports
+already in use. Add `--strict` to fail on warnings too. With `--json`, read
+`checks` (each with `status`, `check`, `message`), `warnings` and `errors`.
+A pass covers the reported setting only. Review custom adapters, secondary
+storage services and application-specific clients separately.
+
+### Reusing a checkout path
+
+Setup runs in development or test. Starting servers requires development.
+Reset requires a linked development checkout. Keep `config/railtree.yml` on
+each branch once the linked application has booted with database isolation.
+Use `setup.link_files` only for app-relative configuration files. Keep logs,
+temporary files, databases and uploads local.
+
+Railtree records the checkout instance in Git even with pruning off. If you
+remove a worktree and reuse its path, a direct boot or migration stops before
+using the previous instance's recorded databases. With verified PostgreSQL
+pruning, run `bin/worktree setup` to clean up the previous instance.
+
+Otherwise use a fresh path, or review all existing databases and external
+resources for that identity. To intentionally reuse them, run
+`bin/worktree adopt IDENTITY` with the exact identity from `bin/worktree info`,
+then run setup. Adoption leaves the data in place. It cannot override a
+registered PostgreSQL cluster. The first run cannot identify databases left
+by a checkout that never recorded ownership. Review those before upgrading.
 
 ## Agent notes
 
@@ -566,15 +750,13 @@ with an exclusive lock and atomic writes. Per-checkout instance and clone state 
 ### Before dropping databases
 
 To release resources recorded in the development primary, set a callback in
-`config/environments/development.rb`. It accepts either zero arguments (using
-`ActiveRecord::Base` bound to the target worktree) or a single `connection` argument:
+`config/environments/development.rb`. Railtree passes the verified database
+connection and the checkout that owns it.
 
 ```ruby
-config.railtree.before_database_drop = -> { Photo.delete_stored_images }
-# or:
-config.railtree.before_database_drop = ->(connection) {
+config.railtree.before_database_drop = ->(connection, target) {
   keys = connection.select_values("SELECT storage_key FROM photos WHERE storage_key IS NOT NULL")
-  StorageClient.delete_all(keys)
+  StorageClient.delete_all(keys, namespace: target.resource_namespace)
 }
 ```
 
@@ -601,8 +783,8 @@ registration for retry.
 
 ## Development
 
-Install the PostgreSQL tools (including `pg_config`) and MySQL server (`mysqld`) for
-integration tests. The suite starts disposable socket-only servers in temporary directories. No existing application server or database is needed.
+Install the PostgreSQL tools (including `pg_config`), MySQL server (`mysqld`),
+Redis server and Chrome for integration tests. The suite starts disposable socket-only servers in temporary directories. No existing application server or database is needed.
 Integration tests skip locally when the tools are missing and are required in CI.
 
 ```bash

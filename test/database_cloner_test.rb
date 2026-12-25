@@ -1,5 +1,4 @@
 require "test_helper"
-require "railtree/setup"
 require "railtree/registry"
 require "timeout"
 require_relative "support/postgresql"
@@ -93,6 +92,39 @@ class DatabaseClonerTest < Minitest::Test
     assert_includes File.read(@events), "detached"
   end
 
+  def test_reused_path_defers_cleanup_until_the_clone_reset_is_ready
+    register_linked
+    create(@target, token: "previous")
+    create(@source, token: "main")
+    original = File.read(@store.registry_path)
+    remove_linked
+    git(@main, "worktree", "add", "--detach", @linked)
+    write_app(@linked)
+    env = { "CALLBACK" => "yes", "PREPARE_CLONE" => "yes" }
+
+    connection(@source) do
+      output, status = run_app(@linked, "reset", "--strategy=clone", env:)
+      refute status.success?, output
+      assert_includes output, "is in use"
+    end
+    refute File.exist?(@events)
+    assert_equal "previous", token(@target)
+    assert_equal original, File.read(@store.registry_path)
+
+    output, status = run_app(@linked, "setup", "--reset", "--strategy=clone", env: env.merge("PREPARE_CLONE" => "fail"))
+    refute status.success?, output
+    assert_includes output, "preparation failed"
+    refute File.exist?(@events)
+    assert_equal "previous", token(@target)
+    assert_equal original, File.read(@store.registry_path)
+    assert_empty names.grep(/\Arailtree_clone_/)
+
+    run_ok(@linked, "reset", "--strategy=clone", env:)
+    assert_equal "previous\nsetup\n", File.read(@events)
+    assert_equal "detached", token(@target)
+    assert_equal "main", token(@source)
+  end
+
   def test_snapshot_serves_a_busy_source_and_follows_an_idle_one
     [ @main, @linked ].each { |root| enable_cloning(on_busy: "snapshot", root:) }
     create(@source, token: "first")
@@ -105,7 +137,7 @@ class DatabaseClonerTest < Minitest::Test
     assert_equal "f", @admin.exec_params("SELECT datallowconn FROM pg_database WHERE datname = $1", [ snapshot ]).getvalue(0, 0)
     connection(@source) { |db| db.exec("UPDATE resources SET token = 'second'") }
     PG.connect(**busy) do
-      assert_match(/Copied #{@source} \(snapshot from [\d\- :]+\) to #{@target}/, run_ok(@linked, "setup"))
+      assert_match(/#{@source} is in use\. Copying its snapshot from \d/, run_ok(@linked, "setup"))
       assert_equal "first", token(@target)
       out, status = run_app(@main, "template", "refresh")
       refute status.success?, out
@@ -114,7 +146,7 @@ class DatabaseClonerTest < Minitest::Test
 
     run_ok(@linked, "reset")
     assert_equal "second", token(@target)
-    assert_equal [ snapshot ], names.grep(/\Arailtree_(?:snapshot|stage|previous|clone)_/)
+    assert_equal [ snapshot ], names.grep(/\Arailtree_(?:snapshot|stage|clone)_/)
     assert_match(/Snapshot of #{@source} from \d/, run_ok(@linked, "template", "status"))
     run_ok(@linked, "archive")
     assert_includes names, snapshot
@@ -160,10 +192,10 @@ class DatabaseClonerTest < Minitest::Test
     start_autovacuum(@target)
     target_oid = @admin.exec_params("SELECT oid FROM pg_catalog.pg_database WHERE datname = $1", [ @target ]).getvalue(0, 0).to_i
     script = <<~RUBY
-      require "railtree/adapters/postgresql"
-      adapter = Railtree::Adapters::PostgreSQL.new(ActiveRecord::Base.connection_db_config.configuration_hash)
-      adapter.connect("postgres") do |db|
-        adapter.verify_temporary!(db, #{@target.inspect}, #{target_oid})
+      require "railtree/postgresql/client"
+      client = Railtree::PostgreSQL::Client.new(ActiveRecord::Base.connection_db_config.configuration_hash)
+      client.connect("postgres") do |db|
+        client.verify_temporary!(db, #{@target.inspect}, #{target_oid})
       end
     RUBY
     run_ok(@linked, "runner", script, script: "bin/rails")
@@ -412,6 +444,30 @@ class DatabaseClonerTest < Minitest::Test
     assert_equal "main", token(@source)
   end
 
+  def test_reset_validates_secondary_sources_and_handles_absent_or_unselected_primary
+    enable_cloning(%w[queue primary])
+    queue_source = database("development_queue", nil)
+    queue = database("development_queue")
+    create(queue_source, "production", token: "jobs")
+    create(@target, token: "edited")
+    output, status = run_app(@linked, "reset")
+    refute status.success?, output
+    assert_includes output, "environment metadata"
+    assert_equal "edited", token(@target)
+
+    connection(queue_source) { |db| db.exec("UPDATE ar_internal_metadata SET value = 'development' WHERE key = 'environment'") }
+    assert_includes run_ok(@linked, "reset"), "#{@source} is missing"
+    refute table?(@target, "resources")
+    assert_equal "jobs", token(queue)
+
+    enable_cloning(%w[queue])
+    create(@source, token: "main")
+    connection(queue_source) { |db| db.exec("UPDATE resources SET token = 'updated'") }
+    run_ok(@linked, "reset")
+    refute table?(@target, "resources")
+    assert_equal "updated", token(queue)
+  end
+
   def test_agent_hooks_serialize_without_pruning
     enable_cloning(prune: false)
     create(@source, token: "main")
@@ -540,7 +596,7 @@ class DatabaseClonerTest < Minitest::Test
     assert_includes output, "Cannot run before_database_drop"
     assert_equal "setup\n", File.read(@events)
     assert_equal "shared", token(@target)
-    assert_equal [ @linked ], @registry.run("prune")
+    assert_equal [ @linked ], @registry.candidates("prune")
     run_ok(@main, "prune")
     refute_includes names, @target
     assert_equal "shared", token(@source)
@@ -564,7 +620,7 @@ class DatabaseClonerTest < Minitest::Test
       assert_failure(/Interrupt|aborted|pre_setup failed|prepare failed/, env:)
       refute_includes names, @target
       assert_empty names.grep(/\Arailtree_clone_/)
-      refute File.exist?(Railtree::Setup.marker_path(@tree, config))
+      refute File.exist?(@store.setup_marker_path)
     end
     run_ok(@linked, "hook")
     assert_equal "main", token(@target)

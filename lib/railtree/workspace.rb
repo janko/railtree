@@ -135,7 +135,7 @@ module Railtree
         end
         raise Error, "Template commands require managed setup" if config.setup.command || !config.database.enabled?
         unless config.database.seeded? || config.database.snapshot?
-          raise Error, "Template commands require database.strategy: seeded or database.clone.on_busy: snapshot"
+          raise Error, "Template commands require database.strategy: seeded or database.clone.source: snapshot"
         end
 
         DatabaseUrls.check_management!(environment)

@@ -72,7 +72,7 @@
   source is in use (`database.clone.on_busy: fail`), instead of silently falling back to
   a slow `pg_dump` and `pg_restore`. Thanks to [Janko Marohnić](https://github.com/janko)
   for proposing the feature in [PR #11](https://github.com/justinko/railtree/pull/11).
-- Add `database.clone.on_busy: snapshot`, which keeps a sealed copy of each cloned
+- Add `database.clone.source: snapshot`, which keeps a sealed copy of each cloned
   source. Setup refreshes it whenever the source is idle and copies the last one
   when the source is in use. `bin/worktree template refresh|status|remove` manage
   it from any checkout.

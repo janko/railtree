@@ -373,7 +373,8 @@ database:
   strategy: clone
   clone:
     roles: [primary] # Optional, defaults to [primary]
-    on_busy: fail    # fail (default), dump or snapshot
+    source: main     # main (default) or snapshot
+    on_busy: fail    # fail (default) or dump
     copy_uploads: true # Copy local Active Storage files with the primary
 ```
 
@@ -393,26 +394,27 @@ selected source. An explicit `setup.seed: true` still runs seeds after setup.
 | Idle, without clone support or with other message locales | Uses an ordinary template copy. Railtree also retries with an ordinary copy when it recognizes an unsupported-filesystem error. |
 | In use, including by the main app | Stops setup and lists the connected sessions so a large database doesn't silently fall back to a slow dump. Close those sessions and retry, or set `database.clone.on_busy: dump` to stream `pg_dump` into `pg_restore` without disconnecting clients (requires compatible PostgreSQL client tools on your PATH). |
 
-#### Keep a snapshot for busy sources
+#### Clone from a snapshot
 
 The main app usually stays connected while you create worktrees. Set
-`database.clone.on_busy: snapshot` to keep a sealed copy of each cloned source.
+`database.clone.source: snapshot` to keep a sealed copy of each cloned source.
 
 ```yaml
 database:
   strategy: clone
   clone:
-    on_busy: snapshot
+    source: snapshot
 ```
 
-Whenever setup finds the source idle, it takes a new snapshot and copies that.
-When the source is in use, setup copies the last snapshot and prints its time.
-The worktree then starts with the records from that time, and its own
-migrations run as usual. Setup stops only if the source is in use and has no
-snapshot yet.
+Setup then always copies the snapshot. Whenever it finds the source idle, it
+takes a new snapshot first. When the source is in use, it copies the last
+snapshot and prints its time, so the worktree starts with the schema and
+records from that time. Its own migrations run as usual. Setup stops only if
+the source is in use and has no snapshot yet. `on_busy` is ignored.
 
-Take a snapshot from any checkout, including the main one. A launcher can
-do this just before it starts the main server, while the source is still idle.
+You can also take a snapshot from any checkout, including the main one. A
+launcher can do this just before it starts the main server, while the source
+is still idle.
 
 ```sh
 bin/worktree template refresh  # replace the snapshot with the idle source
@@ -613,7 +615,8 @@ database: # or `database: false` to disable isolation
   url_overrides: [] # Roles allowed to use database URLs in Rails console, runner, and dbconsole
   # clone:
   #   roles: [primary]
-  #   on_busy: fail # fail | dump | snapshot
+  #   source: main # main | snapshot
+  #   on_busy: fail # fail | dump
   #   copy_uploads: true
   # seeded:
   #   seed_file: db/railtree_seeds.rb

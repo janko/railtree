@@ -155,7 +155,7 @@ module Railtree
         end
 
         def stage_copy(client, role, source, source_oid, temporary, &block)
-          snapshot = snapshot_name(role) if clone_config.snapshot_on_busy?
+          snapshot = snapshot_name(role) if clone_config.snapshot?
           with_snapshot_lock { copy_from(client, source, source_oid, temporary, snapshot:, &block) }
         end
 
@@ -276,7 +276,7 @@ module Railtree
 
         # Checkouts share a snapshot, so only one may replace or copy it at a time.
         def with_snapshot_lock(&block)
-          return yield unless clone_config.snapshot_on_busy?
+          return yield unless clone_config.snapshot?
           store = StateStore.new(checkout, Railtree.config)
           store.with_lock(store.template_lock_path, "Cannot lock template", &block)
         end

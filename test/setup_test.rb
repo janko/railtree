@@ -68,6 +68,8 @@ class SetupTest < Minitest::Test
       { "name" => "app", "database" => { "strategy" => "clone", "clone" => { "roles" => true } } },
       { "name" => "app", "database" => { "strategy" => "clone", "clone" => { "roles" => [ "" ] } } },
       { "name" => "app", "database" => { "strategy" => "clone", "clone" => { "on_busy" => "never" } } },
+      { "name" => "app", "database" => { "strategy" => "clone", "clone" => { "on_busy" => "snapshot" } } },
+      { "name" => "app", "database" => { "strategy" => "clone", "clone" => { "source" => "copy" } } },
       { "name" => "app", "database" => { "strategy" => "clone", "clone" => { "on_busy" => false } } },
       { "name" => "app", "database" => { "strategy" => "clone", "clone" => { "on_busy" => nil } } },
       { "name" => "app", "database" => { "strategy" => "fresh", "clone" => { "on_busy" => "dump" } } },

@@ -93,6 +93,36 @@ class DatabaseClonerTest < Minitest::Test
     assert_includes File.read(@events), "detached"
   end
 
+  def test_snapshot_serves_a_busy_source_and_follows_an_idle_one
+    [ @main, @linked ].each { |root| enable_cloning(on_busy: "snapshot", root:) }
+    create(@source, token: "first")
+    busy = { host: @socket, hostaddr: "", user: "rw_test", port: 5432, dbname: @source, application_name: "puma" }
+    PG.connect(**busy) { assert_failure(/#{@source} is in use by puma\. Close those sessions and retry, to take a snapshot/) }
+    refute_includes names, @target
+
+    assert_includes run_ok(@main, "template", "refresh"), "Refreshed the snapshot of #{@source}"
+    snapshot, = names.grep(/\Arailtree_snapshot_/)
+    assert_equal "f", @admin.exec_params("SELECT datallowconn FROM pg_database WHERE datname = $1", [ snapshot ]).getvalue(0, 0)
+    connection(@source) { |db| db.exec("UPDATE resources SET token = 'second'") }
+    PG.connect(**busy) do
+      assert_match(/Copied #{@source} \(snapshot from [\d\- :]+\) to #{@target}/, run_ok(@linked, "setup"))
+      assert_equal "first", token(@target)
+      out, status = run_app(@main, "template", "refresh")
+      refute status.success?, out
+      assert_match(/#{@source} is in use by puma/, out)
+    end
+
+    run_ok(@linked, "reset")
+    assert_equal "second", token(@target)
+    assert_equal [ snapshot ], names.grep(/\Arailtree_(?:snapshot|stage|previous|clone)_/)
+    assert_match(/Snapshot of #{@source} from \d/, run_ok(@linked, "template", "status"))
+    run_ok(@linked, "archive")
+    assert_includes names, snapshot
+    run_ok(@main, "template", "remove")
+    assert_empty names.grep(/\Arailtree_snapshot_/)
+    assert_includes run_ok(@main, "template", "status"), "No snapshot of #{@source}"
+  end
+
   def test_clone_on_busy_fail_checks_all_missing_roles_before_copying
     enable_cloning(%w[primary queue], prune: false)
     queue = database("development_queue", nil)
@@ -574,10 +604,10 @@ class DatabaseClonerTest < Minitest::Test
       assert_match pattern, out
     end
 
-    def enable_cloning(roles = [ "primary" ], prune: true, on_busy: nil)
+    def enable_cloning(roles = [ "primary" ], prune: true, on_busy: nil, root: @linked)
       clone = { "roles" => Array(roles) }
       clone["on_busy"] = on_busy if on_busy
-      write_config(@linked, "name" => @app, "database" => {
+      write_config(root, "name" => @app, "database" => {
         "prune" => prune,
         "strategy" => "clone",
         "clone" => clone

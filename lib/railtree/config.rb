@@ -11,7 +11,7 @@ module Railtree
     MASTER_KEY = "config/master.key"
 
     STRATEGIES = %w[fresh clone seeded].freeze
-    CLONE_ON_BUSY = %w[fail dump].freeze
+    CLONE_ON_BUSY = %w[fail dump snapshot].freeze
 
     TOP_LEVEL_KEYS = %w[name server setup database].freeze
     SERVER_KEYS = %w[portless port_range command].freeze
@@ -78,6 +78,7 @@ module Railtree
     def database? = @database
     def prune? = @prune
     def copy? = !clone_roles.empty?
+    def snapshot? = database_strategy == "clone" && clone_on_busy == "snapshot"
 
     def template_seed_file
       @template_seed_file || (seed? ? "db/railtree_seeds.rb" : "db/seeds.rb")
@@ -215,7 +216,7 @@ module Railtree
 
         @clone_on_busy = clone.fetch("on_busy", "fail")
         unless CLONE_ON_BUSY.include?(@clone_on_busy)
-          raise Error, "Choose database.clone.on_busy: fail or dump"
+          raise Error, "Choose database.clone.on_busy: fail, dump or snapshot"
         end
 
         roles = clone.fetch("roles", [ "primary" ])

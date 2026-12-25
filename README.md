@@ -331,7 +331,7 @@ database:
   strategy: clone
   clone:
     roles: [primary] # Optional, defaults to [primary]
-    on_busy: fail    # fail (default) or dump
+    on_busy: fail    # fail (default), dump or snapshot
 ```
 
 Cloning is off by default. Leave queue and cache databases off `database.clone.roles`
@@ -349,6 +349,38 @@ selected source. An explicit `setup.seed: true` still runs seeds after setup.
 | Idle, with PostgreSQL 18+ clone support and untranslated messages. Railtree sets `lc_messages` to `C` for its own session where the user may; otherwise set it to `C` or `POSIX` on the server | Requests [copy-on-write](https://www.postgresql.org/docs/18/runtime-config-resource.html#GUC-FILE-COPY-METHOD) using `file_copy_method = clone` and `STRATEGY = FILE_COPY`. Actual disk sharing depends on the filesystem. |
 | Idle, without clone support or with other message locales | Uses an ordinary template copy. Railtree also retries with an ordinary copy when it recognizes an unsupported-filesystem error. |
 | In use, including by the main app | Stops setup and lists the connected sessions so a large database doesn't silently fall back to a slow dump. Close those sessions and retry, or set `database.clone.on_busy: dump` to stream `pg_dump` into `pg_restore` without disconnecting clients (requires compatible PostgreSQL client tools on your PATH). |
+
+#### Keep a snapshot for busy sources
+
+The main app usually stays connected while you create worktrees. Set
+`database.clone.on_busy: snapshot` to keep a sealed copy of each cloned source.
+
+```yaml
+database:
+  strategy: clone
+  clone:
+    on_busy: snapshot
+```
+
+Whenever setup finds the source idle, it takes a new snapshot and copies that.
+When the source is in use, setup copies the last snapshot and prints its time.
+The worktree then starts with the records from that time, and its own
+migrations run as usual. Setup stops only if the source is in use and has no
+snapshot yet.
+
+Take a snapshot from any checkout, including the main one. A launcher can
+do this just before it starts the main server, while the source is still idle.
+
+```sh
+bin/worktree template refresh  # replace the snapshot with the idle source
+bin/worktree template status   # when each snapshot was taken
+bin/worktree template remove   # drop the snapshots
+```
+
+A snapshot is a full database on the same server, so it shares disk blocks
+with its source only where PostgreSQL clones files. Elsewhere each one is a
+complete copy. Worktree cleanup leaves snapshots alone. Remove them before
+deleting the repository.
 
 Cloning requires conventional Railtree names, one local PostgreSQL server, and
 Rails development metadata in the source. For `myapp_development`, use
@@ -434,7 +466,7 @@ database: # or `database: false` to disable isolation
   external: []
   # clone:
   #   roles: [primary]
-  #   on_busy: fail # fail | dump
+  #   on_busy: fail # fail | dump | snapshot
   # seeded:
   #   seed_file: db/railtree_seeds.rb
   #   dependencies: []
@@ -457,7 +489,7 @@ bin/worktree server                           start the server without setup
 bin/worktree reset [--strategy=S]             rebuild development and test databases
 bin/worktree prune [--dry-run]                remove (or preview) registered orphan databases
 bin/worktree archive                          remove this linked checkout's databases
-bin/worktree template status|refresh|remove   inspect, rebuild, or clear seeded templates
+bin/worktree template status|refresh|remove   inspect, rebuild, or clear templates and snapshots
 bin/worktree exec [--roles=R] console|runner|dbconsole [args...]
 bin/worktree info [--json]                    print identity, port, URL, and database estimates
 bin/worktree hook [claude]                    set up a linked worktree once; no-op elsewhere

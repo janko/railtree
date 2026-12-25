@@ -109,6 +109,11 @@ module Railtree
         namespace :template do
           %w[status refresh remove].each do |action|
             task action => "db:load_config" do
+              if Rails.env.development? && Railtree.config.snapshot? &&
+                  ENV["RAILTREE_SETUP"] == GitWorktree.new(Rails.root.to_s).identity
+                require_relative "database_cloner"
+                next DatabaseCloner.new.snapshots(action)
+              end
               unless Rails.env.development? && Railtree.current && ENV["RAILTREE_SETUP"] == Railtree.identity
                 abort "Template commands require a linked development checkout"
               end

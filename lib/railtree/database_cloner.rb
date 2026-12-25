@@ -1,3 +1,4 @@
+require "digest"
 require "securerandom"
 require_relative "databases"
 require_relative "adapters/postgresql"
@@ -21,7 +22,42 @@ module Railtree
       @server = Databases.new(Railtree.identity).register_setup if Railtree.config.prune? && !validate_only
       roles.each do |role|
         adapter = build_adapter(role.configuration_hash)
-        copy(adapter, role, validate_only:)
+        with_snapshot_lock { copy(adapter, role, validate_only:) }
+        @server ||= adapter.server
+      end
+    end
+
+    # Inspect, rebuild, or remove the sealed copies kept for busy sources.
+    def snapshots(action)
+      DatabaseUrls.require_isolation!
+      @server = nil
+      selected_roles.each do |role|
+        adapter = build_adapter(role.configuration_hash)
+        source = Railtree.config.database("development", role.name)
+        name = snapshot_name(role)
+        if action == "refresh"
+          oid = adapter.connect("postgres") { |connection| adapter.database(connection, source)&.fetch("oid") }
+          raise Error, "#{source} is missing" unless oid
+          adapter.verify_environment!(source, oid, "development")
+        end
+        with_snapshot_lock do
+          adapter.connect("postgres") do |connection|
+            record = read_snapshot(adapter, connection, name, source)
+            case action
+            when "status"
+              puts record ? "Snapshot of #{source} from #{taken(record)}" : "No snapshot of #{source}"
+            when "remove"
+              connection.drop_database(name) if record
+            when "refresh"
+              state = adapter.wait_until_idle(connection, source, oid)
+              raise Error, "Database changed for #{source}" if state == :changed
+              unless state == :idle && take_snapshot(adapter, connection, name, source, record)
+                refuse_busy!(adapter, connection, source, oid, snapshot: true)
+              end
+              puts "Refreshed the snapshot of #{source}"
+            end
+          end
+        end
         @server ||= adapter.server
       end
     end
@@ -82,16 +118,28 @@ module Railtree
         end
         return if validate_only
 
-        strategy = temporary_oid = nil
+        strategy = temporary_oid = snapshot = nil
         temporary = "railtree_clone_#{SecureRandom.hex(12)}"
         adapter.connect("postgres") do |connection|
           state = adapter.wait_until_idle(connection, source, source_oid)
           raise Error, "Database changed for #{source}" if state == :changed
           refuse_busy!(adapter, connection, source, source_oid) if state == :busy && Railtree.config.clone_on_busy == "fail"
+          origin = source
+          if Railtree.config.snapshot?
+            # Every checkout copies the snapshot, taken again whenever the
+            # source is idle. A busy source offers the one it has.
+            origin = snapshot_name(role)
+            snapshot = read_snapshot(adapter, connection, origin, source)
+            if state == :idle && take_snapshot(adapter, connection, origin, source, snapshot)
+              snapshot = read_snapshot(adapter, connection, origin, source)
+            end
+            refuse_busy!(adapter, connection, source, source_oid, snapshot: true) unless snapshot
+            state = :idle
+          end
 
           # Defer Ctrl-C until we know which database this process created.
           Thread.handle_interrupt(Interrupt => :never) do
-            strategy = adapter.template_copy(connection, source, temporary) if state == :idle
+            strategy = adapter.template_copy(connection, origin, temporary) if state == :idle
             if strategy || Railtree.config.clone_on_busy == "dump"
               adapter.create_restore_database(connection, source_oid, temporary) unless strategy
               temporary_oid = adapter.database(connection, temporary).fetch("oid")
@@ -119,7 +167,8 @@ module Railtree
           adapter.rename_database(connection, temporary, target)
           temporary_oid = nil
         end
-        puts "Copied #{source} to #{target} using #{strategy || "pg_dump/pg_restore"}"
+        from = " (snapshot from #{taken(snapshot)})" if snapshot
+        puts "Copied #{source}#{from} to #{target} using #{strategy || "pg_dump/pg_restore"}"
       ensure
         if temporary_oid
           adapter.connect("postgres") do |connection|
@@ -138,10 +187,62 @@ module Railtree
         end
       end
 
-      def refuse_busy!(adapter, connection, source, source_oid)
+      def refuse_busy!(adapter, connection, source, source_oid, snapshot: false)
         clients = adapter.active_clients(connection, source_oid)
         by = clients.any? ? " by #{clients.join(", ")}" : ""
-        raise Error, "#{source} is in use#{by}. Close those sessions and retry, or set database.clone.on_busy: dump in #{Config::FILE}."
+        advice = snapshot ? "to take a snapshot" : "or set database.clone.on_busy: dump in #{Config::FILE}"
+        raise Error, "#{source} is in use#{by}. Close those sessions and retry, #{advice}."
+      end
+
+      def checkout
+        Railtree.current || GitWorktree.new(Rails.root.to_s)
+      end
+
+      def snapshot_name(role)
+        key = Digest::SHA256.hexdigest(File.join(checkout.common_dir, Railtree.config.name, role.name))[0, 24]
+        "railtree_snapshot_#{key}"
+      end
+
+      # Checkouts share a snapshot, so only one may replace or copy it at a time.
+      def with_snapshot_lock(&block)
+        return yield unless Railtree.config.snapshot?
+        store = StateStore.new(checkout, Railtree.config)
+        store.with_lock(store.template_lock_path, "Cannot lock template", &block)
+      end
+
+      def read_snapshot(adapter, connection, name, source)
+        record = adapter.read_template_metadata(connection, name)
+        raise Error, "Unexpected snapshot #{name}" if record && record[:digest] != Digest::SHA256.hexdigest(source)
+        record
+      end
+
+      def taken(record)
+        Time.at(record.fetch(:created)).strftime("%Y-%m-%d %H:%M")
+      end
+
+      # Seals a copy of the idle source under the snapshot's name and drops the
+      # one it replaces. Returns false if a session reached the source first.
+      def take_snapshot(adapter, connection, name, source, previous)
+        stage = "railtree_stage_#{SecureRandom.hex(12)}"
+        backup = "railtree_previous_#{SecureRandom.hex(12)}"
+        Thread.handle_interrupt(Interrupt => :never) do
+          return false unless adapter.template_copy(connection, source, stage)
+          begin
+            oid = adapter.database(connection, stage).fetch("oid")
+            connection.transaction do
+              connection.execute("ALTER DATABASE #{connection.quote_table_name(stage)} ALLOW_CONNECTIONS false")
+              adapter.write_template_metadata(connection, stage, slot: name, oid:, used: 1, artifacts: false,
+                created: Time.now.to_i, digest: Digest::SHA256.hexdigest(source))
+              adapter.rename_database(connection, name, backup) if previous
+              adapter.rename_database(connection, stage, name)
+            end
+            stage = nil
+            connection.drop_database(backup) if previous
+          ensure
+            connection.drop_database(stage) if stage
+          end
+        end
+        true
       end
 
       def verify_schema!(role, source, metadata, connection)

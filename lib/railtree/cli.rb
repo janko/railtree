@@ -15,7 +15,7 @@ module Railtree
         reset [--strategy=S]                        Discard checkout databases and rebuild
         prune [--dry-run]                           Remove registered orphan PostgreSQL databases
         archive                                     Remove this linked checkout's databases
-        template status|refresh|remove              Inspect, rebuild, or clear seeded templates
+        template status|refresh|remove              Inspect, rebuild, or clear templates and snapshots
         exec [--roles=R] console|runner|dbconsole   Run a Rails command with explicit database URLs
         info [--json]                               Show checkout identity, port, URL, and database estimates
         hook [claude]                               Run once-per-checkout agent hook

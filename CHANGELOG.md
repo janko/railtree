@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- Pass `--force` to `bin/worktree archive` or `bin/worktree prune` to
+  disconnect active PostgreSQL sessions on verified worktree databases before
+  dropping them, while still requiring server, ownership, metadata,
+  clone-preparation, and `before_database_drop` safety checks. Without
+  `--force`, active-connection errors now list the connected clients. The
+  `--orca --prune` installer generates `bin/worktree archive --force` so Orca
+  can archive workspaces with running servers.
+
 ## 1.2.0
 
 - Set `server.service_name` with `server.portless: true` to choose a development

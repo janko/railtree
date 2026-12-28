@@ -115,12 +115,12 @@ module Railtree
       end
     end
 
-    def prune(dry_run: false)
-      run_cleanup_command("prune", dry_run:)
+    def prune(dry_run: false, force: false)
+      run_cleanup_command("prune", dry_run:, force:)
     end
 
-    def archive
-      run_cleanup_command("archive")
+    def archive(force: false)
+      run_cleanup_command("archive", force:)
     end
 
     def template(action)
@@ -194,19 +194,19 @@ module Railtree
       system(variables.merge(Env::MANAGEMENT => "1"), *arguments, out:) || raise(Error, "#{arguments.join(" ")} failed")
     end
 
-    def run_cleanup(action, dry_run: false, out: nil)
+    def run_cleanup(action, dry_run: false, force: false, out: nil)
       targets = registry.candidates(action, dry_run:)
       if targets.empty?
         stdout.puts "No orphan worktree databases to prune." if dry_run
         return
       end
 
-      runner = 'require "railtree/postgresql/workflow"; Railtree::PostgreSQL::Workflow.cli_cleanup!(ARGV.fetch(0), dry_run: ARGV[1] == "true")'
+      runner = 'require "railtree/postgresql/workflow"; Railtree::PostgreSQL::Workflow.cli_cleanup!(ARGV.fetch(0), dry_run: ARGV[1] == "true", force: ARGV[2] == "true")'
       stream = out || (dry_run ? :out : :err)
       variables = { "RAILS_ENV" => "development", Env::MANAGEMENT => "1" }
       variables[Env::RECLAIM] = worktree.identity if action == "prepare" && targets.include?(worktree.root)
       variables[Env::INSPECT] = "1" if dry_run
-      success = system(variables, "bin/rails", "runner", runner, action, dry_run.to_s, out: stream)
+      success = system(variables, "bin/rails", "runner", runner, action, dry_run.to_s, force.to_s, out: stream)
       if action == "prepare"
         # A failed boot can be tolerated only if this instance owns its registration.
         if registry.candidates(action).include?(worktree.root)
@@ -233,7 +233,7 @@ module Railtree
         end
       end
 
-      def run_cleanup_command(action, dry_run: false)
+      def run_cleanup_command(action, dry_run: false, force: false)
         DatabaseUrls.require_isolation!
         raise Error, "Worktree cleanup requires development" unless development?
 
@@ -243,7 +243,7 @@ module Railtree
           DatabaseUrls.check_management!(environment)
           with_checkout_lock(action) do
             link_files
-            run_cleanup(action, dry_run:)
+            run_cleanup(action, dry_run:, force:)
             FileUtils.rm_f(marker_path) if action == "archive" && !dry_run
           end
         end

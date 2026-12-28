@@ -15,9 +15,9 @@ module Railtree
 
     TOP_LEVEL_KEYS = %w[name server setup database isolation].freeze
     ISOLATION_DEFAULTS = { "cache" => true, "action_cable" => true, "active_job" => true }.freeze
-    SERVER_KEYS = %w[portless port_range command hostname services].freeze
+    SERVER_KEYS = %w[portless service_name port_range command hostname services].freeze
     SETUP_KEYS = %w[command link_files require_master_key seed notes provision].freeze
-    DATABASE_KEYS = %w[strategy prune external url_overrides clone seeded].freeze
+    DATABASE_KEYS = %w[strategy prune external url_overrides server_url_overrides clone seeded].freeze
     CLONE_KEYS = %w[roles source on_busy copy_uploads].freeze
     SEEDED_KEYS = %w[seed_file dependencies max_age cache_size].freeze
 
@@ -26,7 +26,7 @@ module Railtree
     MAX_CACHE_SIZE = 10
     DURATION_UNITS = { "s" => 1, "m" => 60, "h" => 3600, "d" => 86_400 }.freeze
 
-    Server = Data.define(:hostname, :portless, :port_range, :command, :services) do
+    Server = Data.define(:hostname, :portless, :service_name, :port_range, :command, :services) do
       def self.port_env_key(service)
         "#{service.to_s.upcase.tr("-", "_")}_PORT"
       end
@@ -65,7 +65,7 @@ module Railtree
       end
     end
 
-    Database = Data.define(:enabled, :strategy, :prune, :external, :url_overrides, :clone, :seeded) do
+    Database = Data.define(:enabled, :strategy, :prune, :external, :url_overrides, :server_url_overrides, :clone, :seeded) do
       def enabled? = enabled
       def fresh? = enabled && strategy == "fresh"
       def clone? = enabled && strategy == "clone"
@@ -124,9 +124,8 @@ module Railtree
       @database = build_database(settings["database"])
     end
 
-    # Portless hostnames cannot contain underscores.
     def service_name(worktree)
-      worktree.service_name(name.tr("_", "-"))
+      worktree.service_name(server.service_name || name.tr("_", "-"))
     end
 
     def port(worktree, service: nil, environment: ENV)
@@ -207,7 +206,10 @@ module Railtree
         unless %w[localhost worktree].include?(hostname)
           raise Error, "server.hostname must be localhost or worktree"
         end
-        if hostname == "worktree" && (name.length > 63 || name.end_with?("_"))
+        if settings.key?("service_name")
+          raise Error, "server.service_name requires server.portless: true" unless portless
+          service_name = Portless.normalize_service_name(settings["service_name"])
+        elsif hostname == "worktree" && (name.length > 63 || name.end_with?("_"))
           raise Error, "Worktree hostnames require an app name of at most 63 characters without a trailing underscore"
         end
 
@@ -229,6 +231,7 @@ module Railtree
         Server.new(
           hostname:,
           portless:,
+          service_name:,
           port_range: range.freeze,
           command: command&.dup&.freeze,
           services: services.dup.freeze
@@ -273,6 +276,7 @@ module Railtree
             prune: false,
             external: [].freeze,
             url_overrides: [].freeze,
+            server_url_overrides: [].freeze,
             clone: nil,
             seeded: nil
           )
@@ -284,6 +288,7 @@ module Railtree
         prune = validate_boolean!(db.fetch("prune", false), "database.prune")
         external = database_roles(db, "external").freeze
         url_overrides = database_roles(db, "url_overrides").uniq.freeze
+        server_url_overrides = database_roles(db, "server_url_overrides").uniq.freeze
 
         strategy = db.fetch("strategy", "fresh")
         raise Error, "Choose database.strategy: fresh, clone or seeded" unless STRATEGIES.include?(strategy)
@@ -297,6 +302,7 @@ module Railtree
           prune:,
           external:,
           url_overrides:,
+          server_url_overrides:,
           clone:,
           seeded:
         )

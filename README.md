@@ -8,6 +8,11 @@ Run multiple copies of your Rails app side by side, each with its own databases,
 Railtree uses the Git checkout path to identify a worktree. Switching branches keeps the same
 database and port. The main checkout keeps its existing database names. Production never inspects Git.
 
+**Using Railtree 0.x?** Replace the old `bin/worktree` and configure
+[`config/railtree.yml`](#configuration) before booting a linked checkout. Railtree 1.0
+ignores `config/worktree.yml`, which can leave the checkout using the main databases.
+See the [1.0 release notes](CHANGELOG.md#100) for other breaking changes.
+
 ## Quick start
 
 Railtree requires Ruby 3.3+, Rails 8.0+, and Git. Add it to your Gemfile outside any environment group.
@@ -53,11 +58,73 @@ subdomains of localhost, set `server.hostname: localhost` and use
 application cookies. Different ports alone share cookies. Portless takes precedence
 when enabled.
 
+### Choose a Portless service name
+
+By default, Railtree uses the app's `name` with underscores changed to hyphens.
+Set `server.service_name` to choose a different development hostname, for example
+one that starts with a digit. This setting requires `server.portless: true`.
+
+```yaml
+# config/railtree.yml
+name: app123
+
+server:
+  portless: true
+  service_name: 123app
+  command: [bin/rails, server]
+```
+
+With Portless's default domain, the main checkout uses `123app.localhost` and
+a linked checkout uses a host like `feature-a1b2c3d4.123app.localhost`.
+The main development database remains `app123_development`. Changing the
+service name leaves database names, queue prefixes, session cookie keys and
+other resource namespaces unchanged.
+
+You can also use dotted names like `api.123app`. Each label between dots can
+have up to 63 characters. Quote numeric names such as
+`"123"` so YAML reads them as strings. Railtree trims whitespace, lowercases
+the host and removes any HTTP(S) scheme, path and `.localhost` suffix before
+adding the checkout prefix. Portless resolves the final URL.
+
+### Secondary servers
+
 For secondary servers, list service names in `server.services`. For example,
 `services: [vite, api-docs]` exports `VITE_PORT` and `API_DOCS_PORT` to your
 launcher. Supply those variables to override the defaults. Railtree checks
 for duplicate and occupied ports before launch. Your processes still have to
 bind them. Portless allocates its own primary port.
+
+### Pass arguments to the server
+
+Use `--` to pass arguments to the launcher without running setup. Railtree appends
+the arguments to the configured command or the default launcher.
+
+```sh
+bin/worktree server -- --binding 127.0.0.1 --pid "tmp/server pid"
+```
+
+Railtree only starts servers in development and manages the port used by the
+checkout URL. It rejects forwarded `-e`/`--environment` and `-p`/`--port` options
+for all launchers, including `bin/dev`. To choose a local port, run
+`PORT=4100 bin/worktree server`. With Portless, let the proxy assign the port.
+
+If you want `bin/dev` to start Rails through Railtree, **set the server command
+first** in `config/railtree.yml`. Otherwise Railtree will select `bin/dev` as the
+launcher and the wrapper will call itself.
+
+```yaml
+server:
+  command: [bin/rails, server]
+```
+
+Then save this wrapper as `bin/dev` and make it executable.
+
+```sh
+#!/bin/sh
+exec "$(dirname "$0")/worktree" server -- "$@"
+```
+
+Now `bin/dev --binding 127.0.0.1` works with or without Portless.
 
 ### Read ports before Rails boots
 
@@ -141,7 +208,7 @@ QUEUE_DATABASE_URL=postgresql://localhost/scratch_jobs \
 
 #### Use native Rails commands
 
-To use `bin/rails` directly, list the roles that may accept database URLs in
+For console, runner, and dbconsole, list the roles that may accept database URLs in
 `config/railtree.yml`. The default is an empty list. No binstub changes are needed.
 
 ```yaml
@@ -162,6 +229,34 @@ invocation**, so prefer inline assignments. `PRIMARY_DATABASE_URL` takes precede
 over `DATABASE_URL`. To select roles explicitly, use `bin/worktree exec` as above.
 Its selection is independent of `database.url_overrides`.
 
+#### Use another database for a development server
+
+To compare two checkouts against the same records or debug a large dataset,
+list the server roles in `config/railtree.yml`. This list defaults to empty
+and is independent of `database.url_overrides`.
+
+```yaml
+database:
+  server_url_overrides: [primary]
+```
+
+In a linked worktree, start a development server with either command.
+
+```sh
+DATABASE_URL=postgresql://localhost/scratch bin/rails server
+DATABASE_URL=postgresql://localhost/scratch bin/worktree server
+```
+
+Railtree recognizes `bin/rails server` (or `s`) and launchers such as Pitchfork
+that boot Rails directly from the app's root `config.ru`. If `bin/dev` starts
+several processes, set the URL on the web process only. Otherwise workers
+and other processes can inherit it before Rails boots.
+
+**Requests can write to the selected database.** Use an inline assignment
+because an exported URL applies to every matching server boot. Restart without
+the URL to return to the worktree database. Run `bin/worktree setup` separately
+without the override.
+
 #### How overrides work
 
 `console`, `runner`, and `dbconsole` support overrides in development or test
@@ -174,16 +269,17 @@ and external database protections still apply. Other roles keep their usual
 targets, including any separate reader for the original writer.
 
 Railtree removes the selected URL variables from the command's environment and
-Bundler's saved environment so child processes don't inherit them, even inside
-`Bundler.with_unbundled_env`. If Bundler would restore a selected URL, Railtree
-stops the command. The parent shell keeps its exported variables.
+Bundler's saved environment so new commands don't inherit them, even inside
+`Bundler.with_unbundled_env`. Forked server workers still use the app's loaded
+database configuration. If Bundler would restore a selected URL, Railtree stops
+the command. The parent shell keeps its exported variables.
 
 If you only need a host or credentials, omit the database name and use ordinary
 Rails commands, for example `DATABASE_URL=postgresql://localhost bin/rails console`.
 
 Railtree excludes selected roles from database tasks and blocks Rails task
-loading and worktree database management during the command. Servers, tests,
-and Rake tasks keep normal worktree isolation. Run migrations,
+loading and worktree database management during the command. Tests and Rake
+tasks keep normal worktree isolation. Run migrations,
 seeds, tests, setup, resets, copying, template maintenance, and cleanup separately.
 For linked setup and for archive or prune, remove database names and task or
 replica settings from environment URLs before starting.
@@ -592,6 +688,7 @@ server:
   hostname: worktree # or localhost
   services: [] # e.g. [vite]
   portless: false
+  # service_name: 123app # requires portless: true
   port_range: [10000, 29999]
   # command: [bin/foreman, start, -f, Procfile.dev]
 
@@ -613,6 +710,7 @@ database: # or `database: false` to disable isolation
   prune: false
   external: []
   url_overrides: [] # Roles allowed to use database URLs in Rails console, runner, and dbconsole
+  server_url_overrides: [] # Roles allowed to use database URLs in development servers
   # clone:
   #   roles: [primary]
   #   source: main # main | snapshot
@@ -634,9 +732,10 @@ With `database.prune: true`, the custom command must run `bin/rails db:prepare` 
 ## bin/worktree
 
 ```
-bin/worktree                                  set up, then start the server (same as `up`)
+bin/worktree                                  set up, then start the server
+bin/worktree up [--strategy=S] [--reset]      same, with optional setup flags
 bin/worktree setup [--strategy=S] [--reset]   set up only
-bin/worktree server                           start the server without setup
+bin/worktree server [-- args...]              start the server without setup and forward args
 bin/worktree reset [--strategy=S]             rebuild development and test databases
 bin/worktree prune [--dry-run]                remove (or preview) registered orphan databases
 bin/worktree archive                          remove this linked checkout's databases
@@ -783,6 +882,18 @@ registration for retry.
 - Every existing target must have matching Rails environment metadata. Missing or
   unexpected metadata, an active connection, or changed ownership prevents cleanup.
   The gem rechecks the inventory and never terminates sessions.
+
+## Versioning
+
+Starting with 1.0.0, Railtree follows [Semantic Versioning](https://semver.org/).
+Patch releases fix bugs, minor releases add backward-compatible features, and
+breaking changes require a new major version.
+
+The public API covers the documented generator options, `bin/worktree` commands,
+flags and JSON fields, configuration settings, Ruby helpers and callbacks.
+It also covers how Railtree identifies checkouts and names their databases.
+Scripts should use `info --json` or `doctor --json`. Human-readable output and
+internal files under Git's directory can change between releases.
 
 ## Development
 

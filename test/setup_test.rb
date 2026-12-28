@@ -98,6 +98,9 @@ class SetupTest < Minitest::Test
     assert_equal port, run_script(@linked, "worktree", "server", variables: { "PORT" => nil }).first.strip
     override = TCPServer.open("127.0.0.1", 0) { |server| server.local_address.ip_port.to_s }
     assert_equal override, run_script(@linked, "worktree", "server", variables: { "PORT" => override }).first.strip
+    output, status = run_script(@linked, "worktree", "server", "--", "--binding", "localhost", variables: { "PORT" => override })
+    assert status.success?, output
+    assert_equal override, output.strip
   end
 
   def test_reports_a_port_conflict
@@ -176,6 +179,52 @@ class SetupTest < Minitest::Test
       refute_includes calls, "rails db:seed"
       assert_equal path == @linked, calls.include?("rails db:prepare")
     end
+  end
+
+  def test_portless_service_name_is_shared_by_setup_info_and_server
+    identity = Railtree::GitWorktree.new(@linked).identity
+    [ @main, @linked ].each do |path|
+      server = { "portless" => true, "service_name" => " HTTPS://API.123app.localhost/orders ", "command" => %w[bin/rails server] }
+      prepare(path, "name" => "app123", "server" => server)
+      name = path == @main ? "api.123app" : "#{identity.tr("_", "-")}.api.123app"
+      url = "https://#{name}.localhost"
+
+      output, status = run_script(path, "worktree", "setup")
+      assert status.success?, output
+      assert_includes output, "App URL: #{url}"
+      assert_includes calls(path), "portless get #{name} --no-worktree"
+
+      output, status = run_script(path, "worktree", "info", "--json")
+      assert status.success?, output
+      info = JSON.parse(output)
+      assert_equal "app123", info.fetch("app")
+      assert_equal name, info.fetch("service_name")
+      assert_equal url, info.fetch("url")
+      database = path == @main ? "app123_development" : "app123_#{identity}_development"
+      assert_equal database, info.dig("database", "conventional_estimates", "development")
+
+      output, status = run_script(path, "worktree", "server", "--", "--pid", "tmp/server pid")
+      assert status.success?, output
+      assert_equal [ "--name", name, "bin/rails", "server", "--pid", "tmp/server pid" ], JSON.parse(File.read(File.join(path, "calls.argv")))
+    end
+  end
+
+  def test_overlong_portless_label_is_rejected_before_setup_info_or_server_runs
+    prepare(@linked, "server" => { "portless" => true, "service_name" => "api.#{"a" * 64}.shop" })
+    %w[setup info server].each do |command|
+      output, status = run_script(@linked, "worktree", command)
+      refute status.success?, output
+      assert_includes output, "server.service_name"
+      assert_includes output, "63 characters"
+    end
+    assert_empty calls(@linked)
+  end
+
+  def test_portless_service_name_can_match_a_subcommand
+    prepare(@main, "server" => { "portless" => true, "service_name" => "run" })
+    output, status = run_script(@main, "worktree", "server")
+    assert status.success?, output
+    assert_equal [ "portless --name run bin/dev" ], calls(@main)
   end
 
   def test_linked_output_names_isolated_databases_and_notes
@@ -258,6 +307,78 @@ class SetupTest < Minitest::Test
     assert status.success?, output
     assert_equal [ "portless #{service_name(@linked)} bin/rails server --pid tmp/server.pid" ], calls(@linked)
     assert_equal @linked, File.read(File.join(@linked, "calls.cwd"))
+  end
+
+  def test_server_forwards_arguments_to_dev_and_the_rails_fallback
+    prepare(@linked, "server" => { "portless" => false })
+    script(@linked, "dev", "puts ARGV")
+    script(@linked, "rails", "puts ARGV; exit 23")
+    arguments = [ "-P", "tmp/server pid", "--tag", "two words", "--tag", "$HOME/*", "--reset", "--", "" ]
+
+    output, status = run_script(@linked, "worktree", "server", "--")
+    assert status.success?, output
+    assert_empty output
+
+    output, status = run_script(@linked, "worktree", "server", "--", *arguments)
+    assert status.success?, output
+    assert_equal arguments, output.lines(chomp: true)
+
+    File.unlink(File.join(@linked, "bin/dev"))
+    output, status = run_script(@linked, "worktree", "server", "--", *arguments)
+    assert_equal 23, status.exitstatus, output
+    assert_equal [ "server", *arguments ], output.lines(chomp: true)
+    assert_empty calls(@linked)
+  end
+
+  def test_rails_fallback_rejects_environment_and_port_flags_before_claiming_the_checkout
+    prepare(@linked, "server" => { "portless" => false })
+    File.unlink(File.join(@linked, "bin/dev"))
+    variables = { "RAILS_ENV" => nil, "RACK_ENV" => nil }
+
+    [ %w[--environment production], %w[-e test], %w[-de production] ].each do |arguments|
+      output, status = run_script(@linked, "worktree", "server", "--", *arguments, variables:)
+      refute status.success?, arguments.inspect
+      assert_includes output, "development"
+    end
+    [ %w[--port 4100], %w[-p 4100], %w[-p4100], %w[-dp 4100], %w[--skip_port=4100] ].each do |arguments|
+      output, status = run_script(@linked, "worktree", "server", "--", *arguments, variables:)
+      refute status.success?, arguments.inspect
+      assert_includes output, "PORT=4100 bin/worktree server"
+    end
+    assert_empty calls(@linked)
+    refute File.exist?(File.join(@main, ".git/railtree/app/registry.json"))
+  end
+
+  def test_server_rejects_overrides_before_launching_dev_or_a_configured_command_with_portless
+    overrides = {
+      "--environment=production" => "development", "-e=test" => "development",
+      "--port=4100" => "Portless", "-p=4100" => "Portless"
+    }
+    [ {}, { "command" => %w[bin/rails server] } ].each do |settings|
+      prepare(@linked, "server" => settings.merge("portless" => true))
+      overrides.each do |flag, message|
+        output, status = run_script(@linked, "worktree", "server", "--", "--binding", "localhost", flag)
+        refute status.success?, flag
+        assert_includes output, message
+      end
+      assert_empty calls(@linked)
+    end
+  end
+
+  def test_dev_wrapper_appends_arguments_to_the_configured_command_through_portless_once
+    command = %w[bin/rails server --binding 127.0.0.1]
+    prepare(@linked, "server" => { "portless" => true, "command" => command })
+    wrapper = File.join(@linked, "bin/dev")
+    File.write(wrapper, <<~'SH')
+      #!/bin/sh
+      exec "$(dirname "$0")/worktree" server -- "$@"
+    SH
+    arguments = [ "--pid", "tmp/server pid", "--tag=a", "--tag=$HOME/*" ]
+    output = IO.popen([ environment(@linked, {}), wrapper, *arguments ], chdir: @directory, err: [ :child, :out ], &:read)
+
+    assert $?.success?, output
+    assert_equal 1, calls(@linked).size
+    assert_equal [ service_name(@linked), *command, *arguments ], JSON.parse(File.read(File.join(@linked, "calls.argv")))
   end
 
   def test_agent_hook_skips_the_main_checkout
@@ -415,7 +536,9 @@ class SetupTest < Minitest::Test
       executable = File.join(@directory, "commands/portless")
       File.write(executable, <<~RUBY)
         #!#{RbConfig.ruby}
+        require "json"
         File.open(ENV.fetch("STARTUP_CALLS"), "a") { |file| file.puts(["portless", *ARGV].join(" ")) }
+        File.write(ENV.fetch("STARTUP_CALLS") + ".argv", JSON.generate(ARGV))
         File.write(ENV.fetch("STARTUP_CALLS") + ".cwd", Dir.pwd)
         puts "https://\#{ARGV.fetch(1)}.localhost" if ARGV.first == "get"
       RUBY

@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Add `database.clone.on_busy: snapshot`, which keeps a sealed copy of each cloned
+  source. Setup refreshes it whenever the source is idle and copies the last one
+  when the source is in use. `bin/worktree template refresh|status|remove` manage
+  it from any checkout. Thanks to [Janko Marohnić](https://github.com/janko) for
+  [PR #36](https://github.com/justinko/railtree/pull/36).
 - Pass `--force` to `bin/worktree archive` or `bin/worktree prune` to
   disconnect active PostgreSQL sessions on verified worktree databases before
   dropping them, while still requiring server, ownership, metadata,

@@ -130,9 +130,15 @@ module Railtree
       end
 
       in_root do
-        raise Error, "Template commands require a linked development checkout" unless linked_development?
+        # The main checkout can refresh the snapshot its worktrees copy.
+        snapshot = config.database.snapshot?
+        unless linked_development? || (development? && snapshot)
+          raise Error, "Template commands require a #{"linked " unless snapshot}development checkout"
+        end
         raise Error, "Template commands require managed setup" if config.setup.command || !config.database.enabled?
-        raise Error, "Template commands require database.strategy: seeded" unless config.database.seeded?
+        unless config.database.seeded? || config.database.snapshot?
+          raise Error, "Template commands require database.strategy: seeded or database.clone.on_busy: snapshot"
+        end
 
         DatabaseUrls.check_management!(environment)
         link_files

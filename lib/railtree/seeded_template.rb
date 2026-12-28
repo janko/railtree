@@ -93,7 +93,7 @@ module Railtree
         role = matches.first
         unless matches.one? && role.adapter == "postgresql" && role.database_tasks? && !role.replica? &&
             target.is_a?(String) && target.match?(/\A[a-z0-9_]{1,63}\z/) && role.database == target &&
-            !%w[postgres template0 template1].include?(target) && !target.start_with?("railtree_template_") &&
+            !%w[postgres template0 template1].include?(target) && !target.start_with?("railtree_template_", "railtree_snapshot_") &&
             target != @settings.database_name("development") && (managed || primary.configuration_hash == role.configuration_hash)
           raise Error, "Expected the isolated PostgreSQL development primary"
         end

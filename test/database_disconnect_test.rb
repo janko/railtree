@@ -22,13 +22,13 @@ class DatabaseDisconnectTest < Minitest::Test
   end
 
   class Cloner < Railtree::PostgreSQL::Cloner
-    def refuse(clients)
+    def refuse(clients, snapshot: false)
       client = Railtree::PostgreSQL::Client.new({})
       connection = Struct.new(:clients) do
         def quote(value) = value.to_s
         def select_values(_sql) = clients
       end.new(clients)
-      refuse_busy!(client, connection, "example_source", 42)
+      refuse_busy!(client, connection, "example_source", 42, snapshot:)
     end
   end
 
@@ -63,10 +63,16 @@ class DatabaseDisconnectTest < Minitest::Test
 
   def test_refuse_busy_handles_named_and_empty_client_lists
     error = assert_raises(Railtree::Error) { Cloner.new.refuse([ "main console", "puma" ]) }
-    assert_equal "example_source is in use by main console, puma. Close those sessions and retry, or set database.clone.on_busy: dump in config/railtree.yml.", error.message
+    assert_equal "example_source is in use by main console, puma. Close those sessions and retry, or set database.clone.on_busy: dump or snapshot in config/railtree.yml.", error.message
 
     error = assert_raises(Railtree::Error) { Cloner.new.refuse([]) }
-    assert_equal "example_source is in use. Close those sessions and retry, or set database.clone.on_busy: dump in config/railtree.yml.", error.message
+    assert_equal "example_source is in use. Close those sessions and retry, or set database.clone.on_busy: dump or snapshot in config/railtree.yml.", error.message
+
+    error = assert_raises(Railtree::Error) { Cloner.new.refuse([ "puma" ], snapshot: true) }
+    assert_equal "example_source is in use by puma. Close those sessions and retry to take a snapshot.", error.message
+
+    error = assert_raises(Railtree::Error) { Cloner.new.refuse([], snapshot: true) }
+    assert_equal "example_source is in use. Close those sessions and retry to take a snapshot.", error.message
   end
 
   def test_a_persistent_session_blocks_publication

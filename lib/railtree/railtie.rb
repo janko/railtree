@@ -203,10 +203,13 @@ module Railtree
       reclaiming = Env.reset? && ENV[Env::RECLAIM] && tasks.one? && %w[railtree:setup railtree:pre_setup].include?(tasks.first)
       Railtree::Railtie.verify_checkout! unless reclaiming
 
-      linked_task = lambda do |name, error_message, &block|
+      # A task can also allow the main checkout, decided once the config loads.
+      linked_task = lambda do |name, error_message, main: -> { false }, &block|
         task name => "db:load_config" do
-          unless Rails.env.development? && Railtree.current && Env.setup_for?(Railtree.identity)
-            abort error_message
+          allow_main = Rails.env.development? && main.call
+          tree = Railtree.current || (GitWorktree.new(Rails.root.to_s) if allow_main)
+          unless Rails.env.development? && tree && Env.setup_for?(tree.identity)
+            abort(main.call ? error_message.sub("linked ", "") : error_message)
           end
           block.call
         rescue Railtree::Error => error
@@ -227,9 +230,16 @@ module Railtree
 
         namespace :template do
           %w[status refresh remove].each do |action|
-            linked_task.call(action, "Template commands require a linked development checkout") do
-              require_relative "seeded_template"
-              SeededTemplate.new.public_send(action)
+            # The main checkout can refresh the snapshot its worktrees copy.
+            snapshot = -> { Railtree.config.database.snapshot? }
+            linked_task.call(action, "Template commands require a linked development checkout", main: snapshot) do
+              if snapshot.call
+                require_relative "postgresql/cloner"
+                PostgreSQL::Cloner.new.snapshot(action)
+              else
+                require_relative "seeded_template"
+                SeededTemplate.new.public_send(action)
+              end
             end
           end
         end

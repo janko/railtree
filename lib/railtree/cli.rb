@@ -15,7 +15,7 @@ module Railtree
         adopt IDENTITY                              Accept reviewed databases from an earlier checkout
         prune [--dry-run] [--force]                 Remove registered orphan PostgreSQL databases
         archive [--force]                           Remove this linked checkout's databases
-        template status|refresh|remove              Inspect, rebuild, or clear seeded templates
+        template status|refresh|remove              Inspect, rebuild, or clear templates and snapshots
         exec [--roles=R] console|runner|dbconsole   Run a Rails command with explicit database URLs
         doctor [--json] [--strict]                  Check isolation and report shared resources
         info [--json]                               Show checkout identity, port, URL, and database estimates

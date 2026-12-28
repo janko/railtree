@@ -111,6 +111,22 @@ class ConfigTest < Minitest::Test
     assert_raises(Railtree::Error) { config.call("copy_uploads" => "false") }
   end
 
+  def test_clone_on_busy_accepts_snapshot_and_validates_choices
+    config = Railtree::Config.new("name" => "shop", "database" => { "strategy" => "clone", "clone" => { "on_busy" => "snapshot" } })
+    assert config.database.snapshot?
+    assert config.database.clone.snapshot?
+    refute config.database.clone.fail_on_busy?
+    refute config.database.clone.dump_on_busy?
+
+    refute Railtree::Config.new("name" => "shop", "database" => { "strategy" => "clone" }).database.snapshot?
+    refute Railtree::Config.new("name" => "shop", "database" => { "strategy" => "seeded" }).database.snapshot?
+
+    error = assert_raises(Railtree::Error) do
+      Railtree::Config.new("name" => "shop", "database" => { "strategy" => "clone", "clone" => { "on_busy" => "invalid" } })
+    end
+    assert_includes error.message, "fail, dump or snapshot"
+  end
+
   def test_invalid_service_and_isolation_settings
     [ { "isolation" => { "cache" => "true" } }, { "isolation" => { "cable" => true } },
       { "server" => { "hostname" => "invalid" } }, { "server" => { "services" => %w[web-ui web_ui] } },

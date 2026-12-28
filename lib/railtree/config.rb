@@ -10,7 +10,7 @@ module Railtree
     MASTER_KEY = "config/master.key"
 
     STRATEGIES = %w[fresh clone seeded].freeze
-    CLONE_ON_BUSY = %w[fail dump].freeze
+    CLONE_ON_BUSY = %w[fail dump snapshot].freeze
 
     TOP_LEVEL_KEYS = %w[name server setup database isolation].freeze
     ISOLATION_DEFAULTS = { "cache" => true, "action_cable" => true, "active_job" => true }.freeze
@@ -49,6 +49,7 @@ module Railtree
     Clone = Data.define(:roles, :on_busy, :copy_uploads) do
       def copy_uploads? = copy_uploads
       def copy_primary_uploads? = roles.include?("primary") && copy_uploads
+      def snapshot? = on_busy == "snapshot"
       def fail_on_busy? = on_busy == "fail"
       def dump_on_busy? = on_busy == "dump"
     end
@@ -68,6 +69,7 @@ module Railtree
       def clone? = enabled && strategy == "clone"
       def seeded? = enabled && strategy == "seeded"
       def copy? = clone? || seeded?
+      def snapshot? = clone? && clone.snapshot?
       def prune? = enabled && prune
 
       def external_role?(db)
@@ -331,7 +333,7 @@ module Railtree
 
         on_busy = clone.fetch("on_busy", "fail")
         unless CLONE_ON_BUSY.include?(on_busy)
-          raise Error, "Choose database.clone.on_busy: fail or dump"
+          raise Error, "Choose database.clone.on_busy: fail, dump or snapshot"
         end
 
         roles = database_roles(clone, "roles", default: [ "primary" ], allow_empty: false,

@@ -70,14 +70,19 @@ module Railtree
       def verify_environment!(name, oid, environment, use_primary: false)
         opener = use_primary ? method(:with_primary_connection) : method(:connect)
         opener.call(name) do |connection|
-          actual = connection.select_value("SELECT oid FROM pg_database WHERE datname = current_database()")
-          raise Error, "Database changed for #{name}" unless actual == oid
-          metadata = connection.pool.internal_metadata
-          unless metadata.table_exists? && metadata[:environment] == environment
-            raise Error, "Missing or unexpected Rails environment metadata in #{name}"
-          end
+          metadata = verified_metadata!(connection, name, oid, environment)
           yield metadata, connection if block_given?
         end
+      end
+
+      def verified_metadata!(connection, name, oid, environment)
+        actual = connection.select_value("SELECT oid FROM pg_database WHERE datname = current_database()")
+        raise Error, "Database changed for #{name}" unless actual == oid
+        metadata = connection.pool.internal_metadata
+        unless metadata.table_exists? && metadata[:environment] == environment
+          raise Error, "Missing or unexpected Rails environment metadata in #{name}"
+        end
+        metadata
       end
 
       def database(connection, name)
@@ -95,6 +100,7 @@ module Railtree
           SELECT DISTINCT COALESCE(NULLIF(application_name, ''), backend_type, 'unknown session')
           FROM pg_catalog.pg_stat_activity
           WHERE datid = #{connection.quote(source_oid)}
+            AND pid <> pg_catalog.pg_backend_pid()
             AND backend_type IS DISTINCT FROM 'autovacuum worker'
           ORDER BY 1
         SQL
@@ -206,6 +212,36 @@ module Railtree
         connection.execute(<<~SQL)
           ALTER DATABASE #{connection.quote_table_name(source)} RENAME TO #{connection.quote_table_name(target)}
         SQL
+      end
+
+      def terminate_sessions(connection, oid)
+        return unless oid
+        connection.execute(<<~SQL)
+          SELECT pg_catalog.pg_terminate_backend(pid)
+          FROM pg_catalog.pg_stat_activity
+          WHERE datid = #{connection.quote(oid)}
+            AND pid <> pg_catalog.pg_backend_pid()
+            AND backend_type IS DISTINCT FROM 'autovacuum worker'
+        SQL
+      end
+
+      def drop_database(connection, name, oid: nil, force: false)
+        unless force
+          connection.drop_database(name)
+          return
+        end
+
+        if connection.database_version >= 130_000
+          connection.execute("DROP DATABASE #{connection.quote_table_name(name)} WITH (FORCE)")
+        else
+          terminate_sessions(connection, oid || database(connection, name)&.fetch("oid"))
+          connection.drop_database(name)
+        end
+      rescue ActiveRecord::StatementInvalid => error
+        raise unless force && error.cause.is_a?(PG::InsufficientPrivilege)
+        clients = oid ? active_clients(connection, oid) : []
+        by = clients.any? ? " (#{clients.join(", ")})" : ""
+        raise Error, "Could not disconnect active connections to #{name}#{by}. Stop those sessions or drop the database as a privileged PostgreSQL user."
       end
 
       private

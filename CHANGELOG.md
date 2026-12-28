@@ -6,6 +6,13 @@
   source. Setup refreshes it whenever the source is idle and copies the last one
   when the source is in use. `bin/worktree template refresh|status|remove` manage
   it from any checkout.
+- Pass `--force` to `bin/worktree archive` or `bin/worktree prune` to
+  disconnect active PostgreSQL sessions on verified worktree databases before
+  dropping them, while still requiring server, ownership, metadata,
+  clone-preparation, and `before_database_drop` safety checks. Without
+  `--force`, active-connection errors now list the connected clients. The
+  `--orca --prune` installer generates `bin/worktree archive --force` so Orca
+  can archive workspaces with running servers.
 
 ## 1.2.0
 

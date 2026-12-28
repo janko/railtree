@@ -13,8 +13,8 @@ module Railtree
         server [-- args...]                         Start server without setup, forwarding args after --
         reset [--strategy=S]                        Discard checkout databases and rebuild
         adopt IDENTITY                              Accept reviewed databases from an earlier checkout
-        prune [--dry-run]                           Remove registered orphan PostgreSQL databases
-        archive                                     Remove this linked checkout's databases
+        prune [--dry-run] [--force]                 Remove registered orphan PostgreSQL databases
+        archive [--force]                           Remove this linked checkout's databases
         template status|refresh|remove              Inspect, rebuild, or clear templates and snapshots
         exec [--roles=R] console|runner|dbconsole   Run a Rails command with explicit database URLs
         doctor [--json] [--strict]                  Check isolation and report shared resources
@@ -75,11 +75,11 @@ module Railtree
         0
       when "prune"
         options = parse_prune_options!(args)
-        workspace.prune(dry_run: options[:dry_run])
+        workspace.prune(dry_run: options[:dry_run], force: options[:force])
         0
       when "archive"
-        no_extra_args!(args, "archive")
-        workspace.archive
+        options = parse_archive_options!(args)
+        workspace.archive(force: options[:force])
         0
       when "template"
         action = args.shift
@@ -189,9 +189,18 @@ module Railtree
       end
 
       def parse_prune_options!(args)
-        options = { dry_run: false }
+        options = { dry_run: false, force: false }
         parse_options!(args, "prune") do |opts|
           opts.on("--dry-run") { options[:dry_run] = true }
+          opts.on("--force") { options[:force] = true }
+        end
+        options
+      end
+
+      def parse_archive_options!(args)
+        options = { force: false }
+        parse_options!(args, "archive") do |opts|
+          opts.on("--force") { options[:force] = true }
         end
         options
       end

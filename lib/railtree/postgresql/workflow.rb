@@ -95,8 +95,10 @@ module Railtree
         prepare_copy! if db.copy?
       end
 
-      def run_cleanup(action, dry_run: false)
+      def run_cleanup(action, dry_run: false, force: false)
         raise Error, "Worktree cleanup requires development" unless Rails.env.development?
+        allow_force = %w[archive prune].include?(action)
+        raise Error, "Forced cleanup is only supported for archive and prune" if force && !allow_force
 
         registry = Registry.new(GitWorktree.new(Rails.root), Railtree.config)
         registry.cleanup(action, dry_run:) do |entry, verify|
@@ -106,13 +108,13 @@ module Railtree
               "Run bin/worktree setup with database.prune enabled in the original checkout, or review the orphan manually if it is gone."
           end
           cleaner = Cleaner.new(identity, roles: entry.fetch("databases"), server: entry.fetch("server"))
-          cleaner.drop!(cloned_primary: Registry.primary_clone?(entry), dry_run:, &verify)
+          cleaner.drop!(cloned_primary: Registry.primary_clone?(entry), dry_run:, force:, allow_force_hint: allow_force, &verify)
         end
       end
 
       # Clean runner entrypoint used by bin/worktree cleanup subprocesses.
-      def cli_cleanup!(action, dry_run: false)
-        run_cleanup(action, dry_run:)
+      def cli_cleanup!(action, dry_run: false, force: false)
+        run_cleanup(action, dry_run:, force:)
       rescue Error => error
         abort error.message
       end

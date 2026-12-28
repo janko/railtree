@@ -602,6 +602,200 @@ class PostgreSQLTest < Minitest::Test
     assert_equal "main", output.lines.last.strip
   end
 
+  def test_active_connection_error_lists_clients_and_archive_force_disconnects_them
+    register_linked
+    primary = database("development")
+    queue = database("development_queue")
+    cable = database("development_cable")
+    [ primary, queue, cable ].each { |name| create(name) }
+
+    PG.connect(host: @socket, hostaddr: "", user: "rw_test", port: 5432, dbname: primary, application_name: "bin/rails") do |primary_conn|
+      PG.connect(host: @socket, hostaddr: "", user: "rw_test", port: 5432, dbname: queue, application_name: "bin/jobs") do |queue_conn|
+        assert_failure(/Active connections to #{Regexp.escape(primary)} \(bin\/rails\).*--force/, @linked, "archive")
+        assert_equal "1", primary_conn.exec("SELECT 1").getvalue(0, 0)
+        assert_equal "1", queue_conn.exec("SELECT 1").getvalue(0, 0)
+        assert_empty [ primary, queue, cable ] - names
+
+        run_ok(@linked, "archive", "--force")
+        assert_empty names & [ primary, queue, cable ]
+        assert_raises(PG::Error) { primary_conn.exec("SELECT 1") }
+        assert_raises(PG::Error) { queue_conn.exec("SELECT 1") }
+      end
+    end
+  end
+
+  def test_prune_force_and_dry_run_force_handle_active_connections
+    register_linked
+    primary = database("development")
+    create(primary)
+    remove_linked
+
+    PG.connect(host: @socket, hostaddr: "", user: "rw_test", port: 5432, dbname: primary, application_name: "psql") do |conn|
+      assert_failure(/Active connections to #{Regexp.escape(primary)} \(psql\).*--force/, @main, "prune")
+      assert_equal "1", conn.exec("SELECT 1").getvalue(0, 0)
+
+      preview = run_ok(@main, "prune", "--dry-run", "--force")
+      assert_includes preview, "Would drop #{primary} (would disconnect: psql)"
+      assert_equal "1", conn.exec("SELECT 1").getvalue(0, 0)
+      assert_includes names, primary
+      assert_equal [ @linked ], @registry.candidates("prune")
+
+      run_ok(@main, "prune", "--force")
+      refute_includes names, primary
+      assert_empty @registry.candidates("prune")
+    end
+  end
+
+  def test_archive_force_runs_before_database_drop_after_disconnecting_and_checks_copy_guard_first
+    register_linked
+    primary = database("development")
+    create(primary, token: "forced")
+    env = { "CALLBACK" => "yes" }
+
+    PG.connect(host: @socket, hostaddr: "", user: "rw_test", port: 5432, dbname: primary, application_name: "bin/rails") do |conn|
+      run_ok(@linked, "archive", "--force", env:)
+      assert_equal "forced\n", File.read(@events)
+      refute_includes names, primary
+      assert_raises(PG::Error) { conn.exec("SELECT 1") }
+    end
+
+    FileUtils.rm_f(@events)
+    create(primary, token: "unprepared")
+    connection(primary) do |db|
+      db.exec("INSERT INTO ar_internal_metadata (key, value) VALUES ('railtree_cloned_from', 'main_development')")
+    end
+    PG.connect(host: @socket, hostaddr: "", user: "rw_test", port: 5432, dbname: primary, application_name: "bin/rails") do |conn|
+      assert_failure(/Cannot run before_database_drop on cloned primary/, @linked, "archive", "--force", env:)
+      refute File.exist?(@events)
+      assert_includes names, primary
+      assert_equal "1", conn.exec("SELECT 1").getvalue(0, 0)
+    end
+  end
+
+  def test_archive_force_refuses_a_client_that_reconnects_while_opening_the_callback_connection
+    register_linked
+    primary = database("development")
+    create(primary, token: "untouched")
+    # Reconnect in the gap after the idle check, without depending on process timing.
+    script = <<~'APP'
+      require "railtree/postgresql/workflow"
+      module Reconnect
+        def with_primary_connection(name)
+          super do |connection|
+            pg = connection.raw_connection
+            PG.connect(host: pg.host, port: pg.port, user: pg.user, dbname: name, application_name: "worker") do
+              yield connection
+            end
+          end
+        end
+      end
+      Railtree::PostgreSQL::Client.prepend(Reconnect)
+      Railtree::PostgreSQL::Workflow.cli_cleanup!("archive", force: true)
+    APP
+    connection(primary) do |original|
+      assert_failure(/Active connections to #{primary} \(worker\).*retry/, @linked, "runner", script,
+        script: "bin/rails", env: { "CALLBACK" => "yes" })
+      assert_raises(PG::Error) { original.exec("SELECT 1") }
+    end
+    refute File.exist?(@events)
+    assert_includes names, primary
+    run_ok(@linked, "archive", "--force", env: { "CALLBACK" => "yes" })
+    assert_equal "untouched\n", File.read(@events)
+  end
+
+  def test_archive_force_times_out_on_locked_metadata_before_disconnects_or_callback
+    register_linked
+    primary = database("development")
+    queue = database("development_queue")
+    create(primary, token: "untouched")
+    create(queue)
+    # Keep the test bounded even if cleanup stops setting its own lock timeout.
+    @admin.exec("ALTER DATABASE #{queue} SET statement_timeout = '5s'")
+    @admin.exec("ALTER DATABASE #{primary} SET lock_timeout = '7s'")
+    connection(primary) do |client|
+      connection(queue) do |blocker|
+        blocker.exec("BEGIN")
+        blocker.exec("LOCK TABLE ar_internal_metadata IN ACCESS EXCLUSIVE MODE")
+        assert_failure(/Timed out.*metadata.*#{queue}.*retry/, @linked, "archive", "--force", env: { "CALLBACK" => "yes" })
+        assert_equal "1", client.exec("SELECT 1").getvalue(0, 0)
+        blocker.exec("ROLLBACK")
+      end
+    end
+    refute File.exist?(@events)
+    assert_empty [ primary, queue ] - names
+    script = <<~'APP'
+      require "railtree/postgresql/workflow"
+      Rails.application.config.railtree.before_database_drop = ->(connection, _target) {
+        raise "unexpected transaction" if connection.transaction_open?
+        puts "callback lock_timeout = #{connection.select_value("SHOW lock_timeout")}"
+      }
+      Railtree::PostgreSQL::Workflow.run_cleanup("archive", force: true)
+    APP
+    output = run_ok(@linked, "runner", script, script: "bin/rails")
+    assert_includes output, "callback lock_timeout = 7s"
+    assert_empty names & [ primary, queue ]
+  end
+
+  def test_archive_preserves_the_postgresql_diagnostic_for_a_prepared_transaction
+    @admin.close
+    @socket = PostgreSQL.start_cluster(options: "-c max_prepared_transactions=1")
+    @admin = connection("postgres")
+    write_app(@linked)
+    register_linked
+    primary = database("development")
+    create(primary)
+    connection(primary) { |db| db.exec("BEGIN; PREPARE TRANSACTION 'pending'") }
+    begin
+      output, status = run_app(@linked, "archive")
+      refute status.success?, output
+      assert_match(/prepared transaction/i, output)
+      refute_match(/Active connections|--force/, output)
+      assert_includes names, primary
+    ensure
+      connection(primary) { |db| db.exec("ROLLBACK PREPARED 'pending'") }
+    end
+  end
+
+  def test_archive_force_preserves_safety_guards_and_reports_unprivileged_sessions
+    register_linked
+    primary = database("development")
+    worker = database("test_15")
+    create(primary, token: "guarded")
+    create(worker, "production")
+
+    PG.connect(host: @socket, hostaddr: "", user: "rw_test", port: 5432, dbname: primary, application_name: "bin/rails") do |conn|
+      assert_failure(/metadata/, @linked, "archive", "--force")
+      assert_equal "1", conn.exec("SELECT 1").getvalue(0, 0)
+      assert_includes names, primary
+      assert_includes names, worker
+    end
+    @admin.exec("DROP DATABASE #{@admin.quote_ident(worker)}")
+
+    role = "#{@app}_user"
+    @admin.exec("CREATE ROLE #{@admin.quote_ident(role)} LOGIN CREATEDB")
+    @admin.exec("ALTER DATABASE #{@admin.quote_ident(primary)} OWNER TO #{@admin.quote_ident(role)}")
+    connection(primary) do |db|
+      db.exec("GRANT ALL ON SCHEMA public TO #{@admin.quote_ident(role)}")
+      db.exec("ALTER TABLE schema_migrations OWNER TO #{@admin.quote_ident(role)}")
+      db.exec("ALTER TABLE ar_internal_metadata OWNER TO #{@admin.quote_ident(role)}")
+      db.exec("ALTER TABLE resources OWNER TO #{@admin.quote_ident(role)}")
+    end
+    yaml = File.join(@linked, "config/database.yml")
+    File.write(yaml, File.read(yaml).sub("username: rw_test", "username: #{role}"))
+
+    PG.connect(host: @socket, hostaddr: "", user: "rw_test", port: 5432, dbname: primary, application_name: "") do |conn|
+      assert_failure(/Could not disconnect active connections to #{Regexp.escape(primary)} \(unknown session\)/, @linked, "archive", "--force")
+      assert_includes names, primary
+      assert_equal "1", conn.exec("SELECT 1").getvalue(0, 0)
+
+      assert_failure(/Active connections to #{Regexp.escape(primary)} \(unknown session\) could not be disconnected before before_database_drop/,
+        @linked, "archive", "--force", env: { "CALLBACK" => "yes" })
+      refute File.exist?(@events)
+      assert_includes names, primary
+      assert_equal "1", conn.exec("SELECT 1").getvalue(0, 0)
+    end
+  end
+
   private
     def assert_failure(pattern, ...)
       output, status = run_app(...)

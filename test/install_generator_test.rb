@@ -114,7 +114,7 @@ class InstallGeneratorTest < Minitest::Test
     orca = YAML.safe_load_file(file("orca.yaml"))
     assert_equal "wait-for-setup", orca["setupAgentStartupPolicy"]
     assert_equal "#!/usr/bin/env bash\nbin/worktree setup\n", orca.dig("scripts", "setup")
-    assert_equal "#!/usr/bin/env bash\nbin/worktree archive\n", orca.dig("scripts", "archive")
+    assert_equal "#!/usr/bin/env bash\nbin/worktree archive --force\n", orca.dig("scripts", "archive")
     refute_includes File.read(file("bin/worktree")), "archive"
     refute File.exist?(file("bin/setup"))
   end

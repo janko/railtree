@@ -94,7 +94,7 @@ module Railtree
         end
       end
 
-      def drop!(cloned_primary: false, reset: false, dry_run: false)
+      def drop!(cloned_primary: false, reset: false, dry_run: false, force: false, allow_force_hint: false)
         raise Error, "Worktree cleanup requires development" unless Rails.env.development?
         original = ActiveRecord::Base.connection_db_config
         client = build_client(original.configuration_hash)
@@ -102,27 +102,18 @@ module Railtree
         raise Error, "No recorded PostgreSQL server" unless @server || reset
 
         release_target_connections
-        remaining = inventory(client)
+        remaining = inventory(client, force:, allow_force_hint:)
         yield
         if remaining.empty?
           puts "Worktree databases for #{@primary} are already absent on the verified PostgreSQL server."
           return
         end
-        remaining.each { |name, oid| client.verify_environment!(name, oid, environment_for(name)) }
+        remaining.each { |name, oid| verify_for_drop!(client, name, oid) }
 
         callback = Rails.application.config.railtree.before_database_drop
         if callback && remaining.key?(@primary)
           yield
-          oid = remaining.fetch(@primary)
-          client.verify_environment!(@primary, oid, environment_for(@primary), use_primary: !dry_run) do |metadata, connection|
-            # The cleanup branch may see a different schema's metadata table.
-            if cloned_primary || metadata[:railtree_cloned_from]
-              unless CopyGuard.prepared_primary?(metadata, connection, target: @primary, oid:)
-                raise Error, "Cannot run before_database_drop on cloned primary #{@primary}. Cannot verify clone preparation."
-              end
-            end
-            invoke_callback(callback, connection) unless dry_run
-          end
+          before_database_drop(client, remaining.fetch(@primary), callback, cloned_primary:, force:, dry_run:)
         elsif callback
           warn "Skipping before_database_drop: #{@primary} is already absent"
         end
@@ -131,21 +122,39 @@ module Railtree
         # the remaining databases without invoking the application again.
         ordered = remaining.keys.sort_by { |name| name == @primary ? 0 : 1 }
         if dry_run
-          ordered.each { |name| puts "Would drop #{name}" }
+          if force
+            client.connect("postgres") do |connection|
+              ordered.each do |name|
+                clients = client.active_clients(connection, remaining.fetch(name))
+                details = clients.any? ? " (would disconnect: #{clients.join(", ")})" : ""
+                puts "Would drop #{name}#{details}"
+              end
+            end
+          else
+            ordered.each { |name| puts "Would drop #{name}" }
+          end
           return
         end
 
         ordered.each do |name|
-          client.verify_environment!(name, remaining.fetch(name), environment_for(name))
+          oid = remaining.fetch(name)
+          verify_for_drop!(client, name, oid)
           client.connect("postgres") do |connection|
             yield
-            raise Error, "Database inventory changed for #{@primary}" unless remaining == targets(client, connection)
-            connection.drop_database(name)
+            raise Error, "Database inventory changed for #{@primary}" unless remaining == targets(client, connection, force:, allow_force_hint:)
+            begin
+              client.drop_database(connection, name, oid:, force:)
+            rescue ActiveRecord::StatementInvalid => error
+              raise unless !force && error.cause.is_a?(PG::ObjectInUse)
+              clients = client.active_clients(connection, oid)
+              raise if clients.empty?
+              refuse_active_connections!(name, clients, allow_force_hint:)
+            end
             puts "Dropped #{name}"
           end
           remaining.delete(name)
         end
-        raise Error, "Databases reappeared for #{@primary}" unless inventory(client).empty?
+        raise Error, "Databases reappeared for #{@primary}" unless inventory(client, force:, allow_force_hint:).empty?
       end
 
       private
@@ -163,8 +172,44 @@ module Railtree
           end
         end
 
-        def invoke_callback(callback, connection)
+        def verify_for_drop!(client, name, oid)
+          client.connect(name) do |connection|
+            verify_cleanup_metadata!(client, connection, name, oid)
+          end
+        end
+
+        # Keep the timeout and transaction scoped to verification, outside application code.
+        def verify_cleanup_metadata!(client, connection, name, oid)
+          connection.transaction do
+            connection.execute("SET LOCAL lock_timeout = '1s'")
+            metadata = client.verified_metadata!(connection, name, oid, environment_for(name))
+            yield metadata if block_given?
+          end
+        rescue ActiveRecord::LockWaitTimeout
+          raise Error, "Timed out waiting for Rails metadata in #{name}. Release the lock and retry."
+        end
+
+        def before_database_drop(client, oid, callback, cloned_primary:, force:, dry_run:)
+          if force || dry_run
+            # Check clone preparation before disconnecting any sessions.
+            client.connect(@primary) do |connection|
+              verify_callback_primary!(client, connection, oid, cloned_primary:)
+            end
+            return if dry_run
+            ensure_primary_idle_for_callback!(client, oid)
+          end
+
+          client.with_primary_connection(@primary) do |connection|
+            verify_callback_primary!(client, connection, oid, cloned_primary:)
+            invoke_callback(callback, client, connection, oid)
+          end
+        end
+
+        def invoke_callback(callback, client, connection, oid)
           reset_models
+          # Clients can reconnect while Rails opens and verifies the callback connection.
+          clients = client.active_clients(connection, oid)
+          refuse_active_connections!(@primary, clients, allow_force_hint: false) if clients.any?
           callback.call(connection, @target)
         ensure
           reset_models
@@ -211,11 +256,42 @@ module Railtree
           SQL
         end
 
-        def inventory(client)
-          client.connect("postgres") { |connection| targets(client, connection) }
+        # The cleanup branch may see a different schema's metadata table.
+        def verify_callback_primary!(client, connection, oid, cloned_primary:)
+          verify_cleanup_metadata!(client, connection, @primary, oid) do |metadata|
+            next unless cloned_primary || metadata[:railtree_cloned_from]
+            next if CopyGuard.prepared_primary?(metadata, connection, target: @primary, oid:)
+
+            raise Error, "Cannot run before_database_drop on cloned primary #{@primary}. Cannot verify clone preparation."
+          end
         end
 
-        def targets(client, connection)
+        def ensure_primary_idle_for_callback!(client, oid)
+          client.connect("postgres") do |connection|
+            info = client.database(connection, @primary)
+            raise Error, "Database changed for #{@primary}" unless info && info["oid"] == oid
+            return if info["sessions"].zero?
+
+            begin
+              client.terminate_sessions(connection, oid)
+            rescue ActiveRecord::StatementInvalid => error
+              raise unless error.cause.is_a?(PG::InsufficientPrivilege)
+            end
+            state = client.wait_until_idle(connection, @primary, oid)
+            raise Error, "Database changed for #{@primary}" if state == :changed
+            return if state == :idle
+
+            clients = client.active_clients(connection, oid)
+            by = clients.any? ? " (#{clients.join(", ")})" : ""
+            raise Error, "Active connections to #{@primary}#{by} could not be disconnected before before_database_drop. Stop servers or clients using this database and retry."
+          end
+        end
+
+        def inventory(client, force: false, allow_force_hint: false)
+          client.connect("postgres") { |connection| targets(client, connection, force:, allow_force_hint:) }
+        end
+
+        def targets(client, connection, force: false, allow_force_hint: false)
           names = (@development + [ @test ]).map { |name| connection.quote(name) }
           rows = connection.select_rows(<<~SQL)
             SELECT datname, oid, pg_get_userbyid(datdba) = current_user, #{client.active_sessions_sql}
@@ -225,9 +301,23 @@ module Railtree
           rows.to_h do |name, oid, owned, sessions|
             raise Error, "Unexpected database #{name}" unless environment_for(name)
             raise Error, "Another user owns #{name}" unless owned
-            raise Error, "Active connections to #{name}" unless sessions.zero?
+            if !force && !sessions.zero?
+              state = client.wait_until_idle(connection, name, oid)
+              raise Error, "Database changed for #{name}" if state == :changed
+              refuse_active_connections!(name, client.active_clients(connection, oid), allow_force_hint:) unless state == :idle
+            end
             [ name, oid ]
           end
+        end
+
+        def refuse_active_connections!(name, clients, allow_force_hint:)
+          by = clients.any? ? " (#{clients.join(", ")})" : ""
+          hint = if allow_force_hint
+            "Stop servers or clients using this database and retry, or pass --force to disconnect sessions."
+          else
+            "Stop servers or clients using these databases and retry."
+          end
+          raise Error, "Active connections to #{name}#{by}. #{hint}"
         end
     end
   end

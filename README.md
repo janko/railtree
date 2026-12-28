@@ -735,8 +735,8 @@ bin/worktree up [--strategy=S] [--reset]      same, with optional setup flags
 bin/worktree setup [--strategy=S] [--reset]   set up only
 bin/worktree server [-- args...]              start the server without setup and forward args
 bin/worktree reset [--strategy=S]             rebuild development and test databases
-bin/worktree prune [--dry-run]                remove (or preview) registered orphan databases
-bin/worktree archive                          remove this linked checkout's databases
+bin/worktree prune [--dry-run] [--force]      remove (or preview) registered orphan databases
+bin/worktree archive [--force]                remove this linked checkout's databases
 bin/worktree template status|refresh|remove   inspect, rebuild, or clear templates and snapshots
 bin/worktree exec [--roles=R] console|runner|dbconsole [args...]
 bin/worktree adopt IDENTITY                   accept reviewed data at a reused path
@@ -827,9 +827,13 @@ scripts:
     bin/worktree setup
   archive: |
     #!/usr/bin/env bash
-    bin/worktree archive
+    bin/worktree archive --force
 setupAgentStartupPolicy: wait-for-setup
 ```
+
+Orca runs the `archive` script before stopping terminals and servers in the workspace, so
+`--force` disconnects active PostgreSQL sessions on the verified worktree databases before
+dropping them.
 
 Run `bin/worktree setup` in each linked checkout against its original PostgreSQL
 cluster. This records the cluster and discovered roles during Rails database preparation.
@@ -837,11 +841,15 @@ cluster. This records the cluster and discovered roles during Rails database pre
 ### Lifecycle
 
 Before removing a linked checkout, stop its servers, workers, and database clients, then
-run `bin/worktree archive` inside it. This deletes its databases and clears the setup
+run `bin/worktree archive` inside it. Pass `--force` to disconnect active sessions on the
+verified checkout databases (`DROP DATABASE ... WITH (FORCE)` on PostgreSQL 13+) when a
+server or client is still connected. This deletes its databases and clears the setup
 marker. It refuses the main checkout and never removes files from the working tree.
 
 After the checkout disappears from Git and disk, run `bin/worktree prune --dry-run` to
 preview orphan databases or `bin/worktree prune` to remove them and clear the registration.
+Pass `--force` to disconnect lingering sessions on verified orphan databases (combine with
+`--dry-run` to preview which clients would be disconnected without closing them).
 
 Each clone records versioned JSON registrations in `<common_dir>/railtree/<app>/registry.json`
 with an exclusive lock and atomic writes. Per-checkout instance and clone state lives in
@@ -879,7 +887,14 @@ registration for retry.
   and permission to read `pg_catalog.pg_control_system()`.
 - Every existing target must have matching Rails environment metadata. Missing or
   unexpected metadata, an active connection, or changed ownership prevents cleanup.
-  The gem rechecks the inventory and never terminates sessions.
+  The gem rechecks the inventory and never terminates sessions unless you pass `--force`
+  to `archive` or `prune`. Even with `--force`, every server, ownership, metadata, and
+  clone-preparation check still runs before any session is disconnected. If a metadata
+  lock blocks verification for a second, release the lock and retry.
+- Railtree checks for other sessions on the development primary immediately before
+  calling `before_database_drop`. If a client has reconnected, cleanup stops before
+  the callback or any drop. Stop servers and workers to keep them from reconnecting
+  while the callback runs.
 
 ## Versioning
 

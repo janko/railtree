@@ -5,6 +5,6 @@ scripts:
 <% if options[:prune] -%>
   archive: |
     #!/usr/bin/env bash
-    bin/worktree archive
+    bin/worktree archive --force
 <% end -%>
 setupAgentStartupPolicy: wait-for-setup

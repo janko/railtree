@@ -10,15 +10,14 @@ module Railtree
     MASTER_KEY = "config/master.key"
 
     STRATEGIES = %w[fresh clone seeded].freeze
-    CLONE_ON_BUSY = %w[fail dump].freeze
-    CLONE_SOURCES = %w[main snapshot].freeze
+    CLONE_ON_BUSY = %w[fail dump snapshot].freeze
 
     TOP_LEVEL_KEYS = %w[name server setup database isolation].freeze
     ISOLATION_DEFAULTS = { "cache" => true, "action_cable" => true, "active_job" => true }.freeze
     SERVER_KEYS = %w[portless service_name port_range command hostname services].freeze
     SETUP_KEYS = %w[command link_files require_master_key seed notes provision].freeze
     DATABASE_KEYS = %w[strategy prune external url_overrides server_url_overrides clone seeded].freeze
-    CLONE_KEYS = %w[roles source on_busy copy_uploads].freeze
+    CLONE_KEYS = %w[roles on_busy copy_uploads].freeze
     SEEDED_KEYS = %w[seed_file dependencies max_age cache_size].freeze
 
     DEFAULT_PORT_RANGE = [ 10_000, 29_999 ].freeze
@@ -47,12 +46,11 @@ module Railtree
       def seed? = seed
     end
 
-    Clone = Data.define(:roles, :source, :on_busy, :copy_uploads) do
+    Clone = Data.define(:roles, :on_busy, :copy_uploads) do
       def copy_uploads? = copy_uploads
       def copy_primary_uploads? = roles.include?("primary") && copy_uploads
-      def snapshot? = source == "snapshot"
-      # A snapshot stands in for a busy source.
-      def fail_on_busy? = on_busy == "fail" && !snapshot?
+      def snapshot? = on_busy == "snapshot"
+      def fail_on_busy? = on_busy == "fail"
       def dump_on_busy? = on_busy == "dump"
     end
 
@@ -333,18 +331,16 @@ module Railtree
         check_keys!(clone, CLONE_KEYS, "database.clone")
         copy_uploads = validate_boolean!(clone.fetch("copy_uploads", true), "database.clone.copy_uploads")
 
-        source = clone.fetch("source", "main")
-        raise Error, "Choose database.clone.source: main or snapshot" unless CLONE_SOURCES.include?(source)
 
         on_busy = clone.fetch("on_busy", "fail")
         unless CLONE_ON_BUSY.include?(on_busy)
-          raise Error, "Choose database.clone.on_busy: fail or dump"
+          raise Error, "Choose database.clone.on_busy: fail, dump or snapshot"
         end
 
         roles = database_roles(clone, "roles", default: [ "primary" ], allow_empty: false,
           message: "Use a list of development roles for database.clone.roles, e.g. [primary].")
 
-        Clone.new(roles: roles.dup.freeze, source:, on_busy:, copy_uploads:)
+        Clone.new(roles: roles.dup.freeze, on_busy:, copy_uploads:)
       end
 
       def build_seeded(raw, strategy)

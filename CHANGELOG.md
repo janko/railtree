@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Add `database.clone.source: snapshot`, which keeps a sealed copy of each cloned
+- Add `database.clone.on_busy: snapshot`, which keeps a sealed copy of each cloned
   source. Setup refreshes it whenever the source is idle and copies the last one
   when the source is in use. `bin/worktree template refresh|status|remove` manage
   it from any checkout.

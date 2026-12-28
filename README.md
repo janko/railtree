@@ -469,8 +469,7 @@ database:
   strategy: clone
   clone:
     roles: [primary] # Optional, defaults to [primary]
-    source: main     # main (default) or snapshot
-    on_busy: fail    # fail (default) or dump
+    on_busy: fail    # fail (default), dump or snapshot
     copy_uploads: true # Copy local Active Storage files with the primary
 ```
 
@@ -493,20 +492,20 @@ selected source. An explicit `setup.seed: true` still runs seeds after setup.
 #### Clone from a snapshot
 
 The main app usually stays connected while you create worktrees. Set
-`database.clone.source: snapshot` to keep a sealed copy of each cloned source.
+`database.clone.on_busy: snapshot` to keep a sealed copy of each cloned source.
 
 ```yaml
 database:
   strategy: clone
   clone:
-    source: snapshot
+    on_busy: snapshot
 ```
 
-Setup then always copies the snapshot. Whenever it finds the source idle, it
-takes a new snapshot first. When the source is in use, it copies the last
+Whenever setup finds the source idle, it takes a new snapshot and copies it,
+so the worktree starts with the current schema and records. When the source is in use, it copies the last
 snapshot and prints its time, so the worktree starts with the schema and
 records from that time. Its own migrations run as usual. Setup stops only if
-the source is in use and has no snapshot yet. `on_busy` is ignored.
+the source is in use and has no snapshot yet.
 
 You can also take a snapshot from any checkout, including the main one. A
 launcher can do this just before it starts the main server, while the source
@@ -713,8 +712,7 @@ database: # or `database: false` to disable isolation
   server_url_overrides: [] # Roles allowed to use database URLs in development servers
   # clone:
   #   roles: [primary]
-  #   source: main # main | snapshot
-  #   on_busy: fail # fail | dump
+  #   on_busy: fail # fail | dump | snapshot
   #   copy_uploads: true
   # seeded:
   #   seed_file: db/railtree_seeds.rb

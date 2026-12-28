@@ -126,7 +126,7 @@ class DatabaseClonerTest < Minitest::Test
   end
 
   def test_snapshot_serves_a_busy_source_and_follows_an_idle_one
-    [ @main, @linked ].each { |root| enable_cloning(source: "snapshot", root:) }
+    [ @main, @linked ].each { |root| enable_cloning(on_busy: "snapshot", root:) }
     create(@source, token: "first")
     busy = { host: @socket, hostaddr: "", user: "rw_test", port: 5432, dbname: @source, application_name: "puma" }
     PG.connect(**busy) { assert_failure(/#{@source} is in use by puma\. Close those sessions and retry, to take a snapshot/) }
@@ -661,10 +661,9 @@ class DatabaseClonerTest < Minitest::Test
       assert_match pattern, out
     end
 
-    def enable_cloning(roles = [ "primary" ], prune: true, on_busy: nil, source: nil, root: @linked)
+    def enable_cloning(roles = [ "primary" ], prune: true, on_busy: nil, root: @linked)
       clone = { "roles" => Array(roles) }
       clone["on_busy"] = on_busy if on_busy
-      clone["source"] = source if source
       write_config(root, "name" => @app, "database" => {
         "prune" => prune,
         "strategy" => "clone",

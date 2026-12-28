@@ -42,7 +42,7 @@
   <main class="wrap">
     <section class="hero" aria-labelledby="title">
       <div>
-        <a class="text-link release" href="https://github.com/justinko/railtree/releases/tag/v1.2.0">Railtree 1.2 is available <svg aria-hidden="true"><use href="#external"/></svg></a>
+        <a class="text-link release" href="https://github.com/justinko/railtree/releases/tag/v1.3.0">Railtree 1.3 is available <svg aria-hidden="true"><use href="#external"/></svg></a>
         <h1 id="title">Full <em>isolation</em> <br>for every Rails <br>worktree.</h1>
         <p>Run two copies of your Rails app side by side. Sign in as a shopper in one tab and an admin in another. Run migrations while a coding agent runs tests on a separate database.</p>
         <div class="actions">
@@ -201,7 +201,7 @@ bin/worktree doctor</code></pre>
   strategy: clone</code></pre>
         <p>Railtree copies the main development database before running the new worktree’s migrations. It leaves existing databases alone and prepares test databases separately.</p>
         <p>Cloning the primary also copies local Active Storage uploads referenced by its blobs. Rails already keeps checkout-relative <code>storage/</code> and <code>tmp/</code> directories separate. Set <code>database.clone.copy_uploads: false</code> to skip the file copy.</p>
-        <p>When the source is idle, Railtree uses copy-on-write on supported PostgreSQL 18+ setups and a regular template copy otherwise. If the app is connected, setup stops and lists the active sessions so large databases don’t fall back to a slow dump; set <code>database.clone.on_busy: dump</code> to stream <code>pg_dump</code> into <code>pg_restore</code> instead. Allow space for a full copy.</p>
+        <p>When the source is idle, Railtree uses copy-on-write on supported PostgreSQL 18+ setups and a regular template copy otherwise. If the app is connected, setup stops and lists the active sessions so large databases don’t fall back to a slow dump. Set <a href="https://github.com/justinko/railtree#clone-from-a-snapshot"><code>database.clone.on_busy: snapshot</code></a> to copy a sealed snapshot refreshed whenever the source is idle, or <code>dump</code> to stream <code>pg_dump</code> into <code>pg_restore</code>. Allow space for a full copy.</p>
         <p>If you use <a href="https://github.com/justinko/railtree#postgresql-cleanup">database cleanup</a>, review <code>prepare_primary_clone</code> before copying records that refer to shared resources.</p>
       </div>
     </section>
@@ -242,7 +242,7 @@ bin/worktree doctor</code></pre>
         </details>
         <details>
           <summary>How do I clean up old databases?</summary>
-          <p>For eligible local PostgreSQL setups, opt into verified cleanup with <code>--prune</code>. Only registered worktree databases qualify. Read the <a href="https://github.com/justinko/railtree#postgresql-cleanup">cleanup guide</a> before removing a checkout.</p>
+          <p>For eligible local PostgreSQL setups, opt into verified cleanup with <code>--prune</code>. Only registered worktree databases qualify. Pass <code>--force</code> to <code>bin/worktree archive</code> or <code>prune</code> to disconnect active sessions on verified databases after safety checks pass. Read the <a href="https://github.com/justinko/railtree#postgresql-cleanup">cleanup guide</a> before removing a checkout.</p>
         </details>
         <details>
           <summary>Does Railtree affect production?</summary>

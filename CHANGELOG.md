@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.3.0
 
 - Add `database.clone.on_busy: snapshot`, which keeps a sealed copy of each cloned
   source. Setup refreshes it whenever the source is idle and copies the last one

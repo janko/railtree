@@ -3,7 +3,7 @@ require "json"
 module Railtree
   module PostgreSQL
     # Reads and writes verified JSON metadata stored in PostgreSQL database
-    # comments for sealed seeded template slots.
+    # comments for sealed template and snapshot slots.
     class TemplateCatalog
       SCHEMA_VERSION = 1
 

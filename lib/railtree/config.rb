@@ -331,7 +331,6 @@ module Railtree
         check_keys!(clone, CLONE_KEYS, "database.clone")
         copy_uploads = validate_boolean!(clone.fetch("copy_uploads", true), "database.clone.copy_uploads")
 
-
         on_busy = clone.fetch("on_busy", "fail")
         unless CLONE_ON_BUSY.include?(on_busy)
           raise Error, "Choose database.clone.on_busy: fail, dump or snapshot"

@@ -206,7 +206,8 @@ module Railtree
       # A task can also allow the main checkout, decided once the config loads.
       linked_task = lambda do |name, error_message, main: -> { false }, &block|
         task name => "db:load_config" do
-          tree = Railtree.current || (GitWorktree.new(Rails.root.to_s) if main.call)
+          allow_main = Rails.env.development? && main.call
+          tree = Railtree.current || (GitWorktree.new(Rails.root.to_s) if allow_main)
           unless Rails.env.development? && tree && Env.setup_for?(tree.identity)
             abort(main.call ? error_message.sub("linked ", "") : error_message)
           end

@@ -61,6 +61,34 @@ class SetupTest < Minitest::Test
     end
   end
 
+  def test_snapshot_template_commands_allow_main_development_checkout_only
+    [ @main, @linked ].each do |dir|
+      prepare(dir, "database" => { "strategy" => "clone", "clone" => { "on_busy" => "snapshot" } })
+      %w[status refresh remove].each do |action|
+        output, status = run_script(dir, "worktree", "template", action)
+        assert status.success?, output
+        assert_includes calls(dir), "rails railtree:template:#{action}"
+        File.delete(File.join(dir, "calls"))
+      end
+
+      output, status = run_script(dir, "worktree", "template", "status", variables: { "RAILS_ENV" => "test" })
+      refute status.success?, output
+      assert_includes output, "Template commands require a development checkout"
+      refute File.exist?(File.join(dir, "calls"))
+    end
+
+    prepare(@main, "database" => { "strategy" => "clone", "clone" => { "on_busy" => "fail" } })
+    prepare(@linked, "database" => { "strategy" => "clone", "clone" => { "on_busy" => "fail" } })
+    output, status = run_script(@main, "worktree", "template", "refresh")
+    refute status.success?, output
+    assert_includes output, "Template commands require a linked development checkout"
+    output, status = run_script(@linked, "worktree", "template", "refresh")
+    refute status.success?, output
+    assert_includes output, "database.strategy: seeded or database.clone.on_busy: snapshot"
+    refute File.exist?(File.join(@main, "calls"))
+    refute File.exist?(File.join(@linked, "calls"))
+  end
+
   def test_incompatible_cloning_settings_are_rejected
     [
       { "name" => "app", "database" => { "strategy" => "clone", "external" => [ "primary" ] } },

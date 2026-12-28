@@ -128,12 +128,14 @@ class DatabaseClonerTest < Minitest::Test
   def test_snapshot_serves_a_busy_source_and_follows_an_idle_one
     [ @main, @linked ].each { |root| enable_cloning(on_busy: "snapshot", root:) }
     create(@source, token: "first")
+    snapshot = snapshot_name
     busy = { host: @socket, hostaddr: "", user: "rw_test", port: 5432, dbname: @source, application_name: "puma" }
-    PG.connect(**busy) { assert_failure(/#{@source} is in use by puma\. Close those sessions and retry, to take a snapshot/) }
+    PG.connect(**busy) { assert_failure(/#{@source} is in use by puma\. Close those sessions and retry to take a snapshot/) }
     refute_includes names, @target
 
-    assert_includes run_ok(@main, "template", "refresh"), "Refreshed the snapshot of #{@source}"
-    snapshot, = names.grep(/\Arailtree_snapshot_/)
+    refreshed = run_ok(@main, "template", "refresh")
+    assert_match(/Refreshed the snapshot of #{@source} using (?:PostgreSQL FILE_COPY \(clone\)|ordinary template copy)/, refreshed)
+    assert_includes names, snapshot
     assert_equal "f", @admin.exec_params("SELECT datallowconn FROM pg_database WHERE datname = $1", [ snapshot ]).getvalue(0, 0)
     connection(@source) { |db| db.exec("UPDATE resources SET token = 'second'") }
     PG.connect(**busy) do
@@ -146,14 +148,272 @@ class DatabaseClonerTest < Minitest::Test
 
     run_ok(@linked, "reset")
     assert_equal "second", token(@target)
-    snapshot, = names.grep(/\Arailtree_snapshot_/)
-    assert_equal [ snapshot ], names.grep(/\Arailtree_(?:snapshot|stage|clone)_/)
+    assert_includes names, snapshot
+    assert_empty names.grep(/\Arailtree_(?:stage|previous|clone)_/)
     assert_match(/Snapshot of #{@source} from \d/, run_ok(@linked, "template", "status"))
     run_ok(@linked, "archive")
     assert_includes names, snapshot
     run_ok(@main, "template", "remove")
-    assert_empty names.grep(/\Arailtree_snapshot_/)
+    refute_includes names, snapshot
     assert_includes run_ok(@main, "template", "status"), "No snapshot of #{@source}"
+  end
+
+  def test_setup_waits_for_the_first_snapshot_refresh_to_finish_verifying_the_source
+    [ @main, @linked ].each { |root| enable_cloning(on_busy: "snapshot", root:) }
+    create(@source, token: "main")
+    verifying = File.join(@directory, "verifying")
+    waiting = File.join(@directory, "waiting")
+    File.open(File.join(@main, "config/application.rb"), "a") do |file|
+      file.puts <<~RUBY
+        require "railtree/postgresql/cloner"
+        Railtree::PostgreSQL::Cloner.prepend(Module.new do
+          def verify_schema!(...)
+            File.write(#{verifying.inspect}, "")
+            Timeout.timeout(30) { sleep 0.02 until File.exist?(#{waiting.inspect}) }
+            super
+          end
+        end)
+      RUBY
+    end
+    File.open(File.join(@linked, "config/application.rb"), "a") do |file|
+      file.puts <<~RUBY
+        File.prepend(Module.new do
+          def flock(mode)
+            File.write(#{waiting.inspect}, "") if path == #{@store.template_lock_path.inspect}
+            super
+          end
+        end)
+      RUBY
+    end
+
+    refresh = Thread.new { run_app(@main, "template", "refresh") }
+    Timeout.timeout(20) { sleep 0.02 until File.exist?(verifying) || !refresh.alive? }
+    assert File.exist?(verifying)
+    assert_includes run_ok(@linked, "setup"), "Copied #{@source}"
+    output, status = refresh.value
+    assert status.success?, output
+    assert_equal "main", token(@target)
+  ensure
+    File.write(waiting, "") if waiting
+    refresh&.join
+  end
+
+  def test_snapshot_refresh_on_main_releases_initializer_connections
+    enable_cloning(on_busy: "snapshot", root: @main)
+    create(@source, token: "main")
+    FileUtils.mkdir_p(File.join(@main, "config/initializers"))
+    File.write(File.join(@main, "config/initializers/warm_pool.rb"), <<~RUBY)
+      ActiveRecord::Base.connection.select_value("SELECT 1") if Rails.env.development?
+    RUBY
+
+    assert_includes run_ok(@main, "template", "refresh"), "Refreshed the snapshot of #{@source}"
+    assert_includes names, snapshot_name
+  end
+
+  def test_snapshot_validates_source_metadata_and_schema_without_replacing_previous_snapshot
+    [ @main, @linked ].each { |root| enable_cloning(on_busy: "snapshot", root:) }
+    create(@source, token: "good")
+    run_ok(@main, "template", "refresh")
+    snapshot = snapshot_name
+    before_oid = @admin.exec_params("SELECT oid FROM pg_database WHERE datname = $1", [ snapshot ]).getvalue(0, 0)
+
+    File.write(File.join(@main, "db/schema.rb"), "ActiveRecord::Schema[8.0].define { create_table :resources }")
+    File.write(File.join(@linked, "db/schema.rb"), "ActiveRecord::Schema[8.0].define { create_table :resources }")
+    connection(@source) { |db| db.exec("DROP TABLE schema_migrations") }
+    out, status = run_app(@main, "template", "refresh")
+    refute status.success?, out
+    assert_match(/without a migration table/, out)
+    assert_failure(/without a migration table/)
+    assert_equal before_oid, @admin.exec_params("SELECT oid FROM pg_database WHERE datname = $1", [ snapshot ]).getvalue(0, 0)
+
+    connection(@source) { |db| db.exec("UPDATE ar_internal_metadata SET value = 'production' WHERE key = 'environment'") }
+    out, status = run_app(@main, "template", "refresh")
+    refute status.success?, out
+    assert_match(/environment metadata/, out)
+    assert_equal before_oid, @admin.exec_params("SELECT oid FROM pg_database WHERE datname = $1", [ snapshot ]).getvalue(0, 0)
+    assert_empty names.grep(/\Arailtree_(?:stage|previous|clone)_/)
+  end
+
+  def test_busy_source_uses_the_saved_migration_history_but_still_requires_development
+    [ @main, @linked ].each { |root| enable_cloning(on_busy: "snapshot", root:) }
+    create(@source, token: "saved")
+    run_ok(@main, "template", "refresh")
+    File.write(File.join(@linked, "db/schema.rb"), "ActiveRecord::Schema[8.0].define { create_table :resources }")
+
+    connection(@source) do |db|
+      db.exec("DROP TABLE schema_migrations")
+      db.exec("UPDATE ar_internal_metadata SET value = 'production' WHERE key = 'environment'")
+      assert_failure(/environment metadata/)
+      db.exec("UPDATE ar_internal_metadata SET value = 'development' WHERE key = 'environment'")
+      assert_includes run_ok(@linked, "setup"), "Copying its snapshot"
+    end
+    assert_equal "saved", token(@target)
+    assert table?(@target, "schema_migrations")
+  end
+
+  def test_busy_source_cannot_supply_missing_migration_history_for_a_saved_snapshot
+    [ @main, @linked ].each { |root| enable_cloning(on_busy: "snapshot", root:) }
+    create(@source, token: "saved")
+    connection(@source) { |db| db.exec("DROP TABLE schema_migrations") }
+    run_ok(@main, "template", "refresh")
+    File.write(File.join(@linked, "db/schema.rb"), "ActiveRecord::Schema[8.0].define { create_table :resources }")
+
+    connection(@source) do |db|
+      db.exec("CREATE TABLE schema_migrations (version varchar PRIMARY KEY)")
+      assert_failure(/without a migration table/)
+    end
+    refute_includes names, @target
+    assert_empty names.grep(/\Arailtree_clone_/)
+  end
+
+  def test_snapshot_failed_swap_preserves_previous_snapshot_atomically
+    [ @main, @linked ].each { |root| enable_cloning(on_busy: "snapshot", root:) }
+    create(@source, token: "first")
+    run_ok(@main, "template", "refresh")
+    snapshot = snapshot_name
+    before_oid = @admin.exec_params("SELECT oid FROM pg_database WHERE datname = $1", [ snapshot ]).getvalue(0, 0)
+
+    File.open(File.join(@main, "config/application.rb"), "a") do |file|
+      file.puts <<~'RUBY'
+        require "active_record/connection_adapters/postgresql_adapter"
+        module FailSecondRename
+          def execute(sql, ...)
+            if ENV["FAIL_SWAP"] && sql.include?("RENAME TO") && sql.include?("railtree_stage_")
+              raise ActiveRecord::StatementInvalid, "simulated swap failure"
+            end
+            super
+          end
+        end
+        ActiveRecord::ConnectionAdapters::PostgreSQLAdapter.prepend(FailSecondRename)
+      RUBY
+    end
+
+    connection(@source) { |db| db.exec("UPDATE resources SET token = 'second'") }
+    out, status = run_app(@main, "template", "refresh", env: { "FAIL_SWAP" => "1" })
+    refute status.success?, out
+    assert_includes out, "simulated swap failure"
+    assert_equal before_oid, @admin.exec_params("SELECT oid FROM pg_database WHERE datname = $1", [ snapshot ]).getvalue(0, 0)
+    assert_empty names.grep(/\Arailtree_(?:stage|previous|clone)_/)
+
+    connection(@source) do
+      run_ok(@linked, "setup")
+      assert_equal "first", token(@target)
+    end
+  end
+
+  def test_snapshot_multi_role_checks_all_roles_before_setup_reset_and_remove
+    roles = %w[primary queue]
+    [ @main, @linked ].each { |root| enable_cloning(roles, on_busy: "snapshot", root:) }
+    queue = database("development_queue", nil)
+    primary_snapshot = snapshot_name("primary")
+    queue_snapshot = snapshot_name("queue")
+    create(@source, token: "main")
+    create(queue, token: "jobs")
+
+    PG.connect(host: @socket, hostaddr: "", user: "rw_test", port: 5432, dbname: queue, application_name: "worker") do
+      assert_failure(/#{queue} is in use by worker/)
+      refute_includes names, @target
+      refute_includes names, database("development_queue")
+
+      out, status = run_app(@main, "template", "refresh")
+      refute status.success?, out
+      assert_match(/#{queue} is in use by worker/, out)
+      refute_includes names, primary_snapshot
+      refute_includes names, queue_snapshot
+    end
+
+    run_ok(@linked, "setup")
+    assert_equal "main", token(@target)
+    assert_equal "jobs", token(database("development_queue"))
+    connection(@target) { |db| db.exec("UPDATE resources SET token = 'edited'") }
+
+    # Drop queue's snapshot and make queue busy; reset must not drop primary.
+    @admin.exec("DROP DATABASE #{@admin.quote_ident(queue_snapshot)}")
+    PG.connect(host: @socket, hostaddr: "", user: "rw_test", port: 5432, dbname: queue, application_name: "worker") do
+      out, status = run_app(@linked, "reset")
+      refute status.success?, out
+      assert_match(/#{queue} is in use by worker/, out)
+    end
+    assert_equal "edited", token(@target)
+
+    # Restore both snapshots and verify reset succeeds while both sources are busy.
+    run_ok(@main, "template", "refresh")
+    connection(@source) do
+      connection(queue) do |db|
+        db.exec("DROP TABLE schema_migrations")
+        run_ok(@linked, "reset")
+      end
+    end
+    assert_equal "main", token(@target)
+    assert_equal "jobs", token(database("development_queue"))
+  end
+
+  def test_unverified_snapshot_slot_blocks_setup_refresh_and_reset_and_is_preserved_on_remove
+    roles = %w[primary queue]
+    [ @main, @linked ].each { |root| enable_cloning(roles, on_busy: "snapshot", root:) }
+    queue = database("development_queue", nil)
+    create(@source, token: "main")
+    create(queue, token: "jobs")
+    run_ok(@main, "template", "refresh")
+
+    primary_snapshot = snapshot_name("primary")
+    queue_snapshot = snapshot_name("queue")
+    @admin.exec("DROP DATABASE #{@admin.quote_ident(primary_snapshot)}")
+    create(primary_snapshot, token: "unrelated")
+
+    [ [ @linked, "setup" ], [ @main, "template", "refresh" ] ].each do |root, *args|
+      out, status = run_app(root, *args)
+      refute status.success?, out
+      assert_includes out, "Refusing unverified template #{primary_snapshot}"
+    end
+    refute_includes names, @target
+    refute_includes names, database("development_queue")
+
+    out, status = run_app(@main, "template", "remove")
+    refute status.success?, out
+    assert_includes out, "Refusing unverified template #{primary_snapshot}"
+    assert_includes names, primary_snapshot
+    assert_equal "unrelated", token(primary_snapshot)
+    refute_includes names, queue_snapshot
+  end
+
+  def test_snapshot_concurrent_worktrees_and_primary_clone_preparation
+    other = File.join(@directory, "another")
+    git(@main, "worktree", "add", "--quiet", "--detach", other)
+    write_app(other)
+    [ @main, @linked, other ].each { |root| enable_cloning(on_busy: "snapshot", root:) }
+    create(@source, token: "shared")
+    snapshot = snapshot_name
+
+    # template status/remove work even when before_database_drop is set without prepare_primary_clone.
+    assert_includes run_ok(@main, "template", "status", env: { "CALLBACK" => "yes" }), "No snapshot of #{@source}"
+    run_ok(@main, "template", "refresh")
+
+    env = { "PREPARE_CLONE" => "yes", "CALLBACK" => "yes" }
+    connection(@source) do
+      results = [ @linked, other ].map { |root| Thread.new { run_app(root, "setup", env:) } }.map(&:value)
+      results.each do |output, status|
+        assert status.success?, output
+        assert_match(/#{@source} is in use\. Copying its snapshot from \d/, output)
+      end
+    end
+    assert_equal "detached", token(@target)
+    assert_equal "detached", token(database("development", Railtree::GitWorktree.new(other)))
+
+    run_ok(@linked, "archive", env:)
+    assert_includes File.readlines(@events, chomp: true), "detached"
+    refute_includes names, @target
+
+    # DATABASE_URL with a database name is rejected on main snapshot management.
+    %w[refresh remove].each do |action|
+      out, status = run_app(@main, "template", action, env: { "DATABASE_URL" => "postgresql:///#{@source}" })
+      refute status.success?, out
+      assert_match(/connection details only/, out)
+    end
+    assert_includes names, snapshot
+
+    run_ok(@main, "template", "remove", env: { "CALLBACK" => "yes" })
+    refute_includes names, snapshot
   end
 
   def test_clone_on_busy_fail_checks_all_missing_roles_before_copying
@@ -659,6 +919,10 @@ class DatabaseClonerTest < Minitest::Test
       out, status = run_app(@linked, "setup", env:)
       refute status.success?, out
       assert_match pattern, out
+    end
+
+    def snapshot_name(role = "primary")
+      "railtree_snapshot_#{Digest::SHA256.hexdigest(File.join(@tree.common_dir, @app, role))[0, 24]}"
     end
 
     def enable_cloning(roles = [ "primary" ], prune: true, on_busy: nil, root: @linked)

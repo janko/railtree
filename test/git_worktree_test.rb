@@ -81,6 +81,21 @@ class GitWorktreeTest < Minitest::Test
     assert_equal GitWorktree.new(@linked).identity, GitWorktree.new(alias_path).identity
   end
 
+  def test_inventory_uses_the_real_spelling_of_existing_checkouts
+    respelled = respell_linked_checkout
+    skip "Requires a case-insensitive filesystem" unless File.directory?(respelled)
+
+    [ @main, @linked, respelled ].each do |path|
+      assert_equal [ "worktree #{@main}", "worktree #{@linked}" ], GitWorktree.new(path).inventory.map(&:first)
+    end
+  end
+
+  def test_inventory_does_not_follow_a_symlink_in_place_of_a_checkout
+    File.rename(@linked, "#{@linked}-moved")
+    File.symlink("#{@linked}-moved", @linked)
+    assert_equal "worktree #{@linked}", GitWorktree.new(@main).inventory.last.first
+  end
+
   def test_long_and_unusual_checkout_names_produce_valid_database_identifiers
     path = File.join(@directory, "雪 !\n" + "long-name" * 15)
     git(@main, "worktree", "add", "--quiet", "--detach", path)

@@ -138,6 +138,23 @@ class RegistryTest < Minitest::Test
     assert_equal [ @tree.identity ], removed
   end
 
+  def test_registers_checkouts_git_lists_with_a_different_case
+    skip "Requires a case-insensitive filesystem" unless File.directory?(respell_linked_checkout)
+
+    assert_empty @registry.candidates("prune")
+    assert_equal [ @linked ], entries.keys
+    assert_equal [ @linked ], @linked_registry.candidates("archive")
+  end
+
+  def test_keeps_a_missing_checkout_git_lists_with_a_different_case
+    @registry.candidates("prune")
+    respell_linked_checkout
+    File.rename(@linked, "#{@linked}-away")
+    _, warning = capture_io { @registry.cleanup("prune") { flunk } }
+    assert_includes warning, "Keeping"
+    assert_equal [ @linked ], entries.keys
+  end
+
   def test_replacement_can_only_be_reclaimed_by_its_own_setup
     @registry.candidates("prune")
     before = entries

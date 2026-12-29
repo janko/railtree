@@ -306,7 +306,7 @@ module Railtree
         entries.each do |path, entry|
           next if live.key?(path)
           next unless entry["managed"] || entry.key?("server")
-          if paths.include?(path) || !@store.missing?(path)
+          if listed?(paths, path) || !@store.missing?(path)
             warn "Keeping #{path}: still registered in Git or present on disk"
           else
             targets << path
@@ -382,6 +382,11 @@ module Railtree
         [ paths, live ]
       end
 
+      # Git may spell a missing checkout differently, and its real path is gone.
+      def listed?(paths, path)
+        paths.any? { |listed| listed.casecmp?(path) }
+      end
+
       def verify!(path, entry, checkout, action, registered: entry, allow_unregistered: false)
         paths, live = inventory(allow_unregistered:)
         raise Error, "Registration changed for #{path}" unless read[path] == registered
@@ -392,7 +397,7 @@ module Railtree
         end
 
         if path != @root
-          raise Error, "Worktree reappeared at #{path}" unless !paths.include?(path) && @store.missing?(path)
+          raise Error, "Worktree reappeared at #{path}" unless !listed?(paths, path) && @store.missing?(path)
         elsif !checkout || live[path] != checkout
           raise Error, "Checkout changed during cleanup"
         elsif action == "archive"

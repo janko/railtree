@@ -26,6 +26,13 @@ module RepositoryFixture
     FileUtils.remove_entry(@directory)
   end
 
+  # Leaves Git with the spelling of `git worktree add` run with a different case.
+  def respell_linked_checkout
+    respelled = File.join(@directory, File.basename(@linked).upcase)
+    File.write(File.join(Railtree::GitWorktree.new(@linked).git_dir, "gitdir"), "#{respelled}/.git\n")
+    respelled
+  end
+
   def git(path, *arguments)
     system("git", "-C", path, *arguments, out: File::NULL, err: File::NULL, exception: true)
   end

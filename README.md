@@ -702,6 +702,7 @@ setup:
   require_master_key: false
   seed: false
   notes: ["Start jobs in another terminal with bin/jobs"]
+  # before: [bin/ensure-services]
   # command: [bin/prepare-worktree]
 
 database: # or `database: false` to disable isolation
@@ -726,6 +727,46 @@ including development and test databases and any seeding. It must exit successfu
 the server starts. Implement resets in your script when using a custom setup command.
 With `database.prune: true`, the custom command must run `bin/rails db:prepare` or
 `bin/rails db:reset` with Railtree's environment intact.
+
+### Prerequisite setup command
+
+If database preparation or seeding depends on local services such as a search
+engine or object store, configure `setup.before` to verify or start them without
+replacing Railtree's managed setup or editing `bin/setup`.
+
+```yaml
+# config/railtree.yml
+setup:
+  before: [bin/ensure-services]
+  require_master_key: true
+  seed: true
+```
+
+Your script owns service management, readiness checks, and any internal retries.
+Railtree executes `setup.before` once per development setup (`bin/worktree setup`,
+`up`, `reset`, and `hook` when setup actually runs) from the application root
+inside the checkout lock:
+
+1. Link files in `setup.link_files` and verify `setup.require_master_key`.
+2. Verify checkout ownership.
+3. Run `setup.before` with the caller's environment and Railtree's output routing.
+4. Run database cleanup, cloning or template copying, preparation, and seeding (or `setup.command`).
+5. Run `config.railtree.after_setup` when `setup.provision: true`, then mark setup complete.
+
+If `setup.before` exits nonzero, Railtree stops immediately before database
+cleanup, preparation, seeding, or server startup. Command output streams directly
+(routing stdout to stderr during `bin/worktree hook`), and setup remains
+incomplete so `setup`, `up`, `reset`, or `hook` can be retried once the
+prerequisite is ready.
+
+`setup.before` does not run for already-completed agent hooks, `RAILS_ENV=test`
+setup, `server`, `archive`, `prune`, `doctor`, `info`, `exec`, or `template`.
+
+| Option | When it runs | Purpose |
+| --- | --- | --- |
+| `setup.before` | External command from the app root, after linking files and before database cleanup or preparation | Ensure prerequisites such as local external services are ready before managed setup or `setup.command` runs. |
+| `setup.command` | External command from the app root, replacing Railtree's managed preparation | Take full ownership of development and test database preparation, seeding, and resets. |
+| `config.railtree.after_setup` (`setup.provision: true`) | Ruby callback inside a booted linked-development Rails process, after database preparation succeeds | Provision checkout-scoped application resources using `target.resource_namespace` once databases are ready. |
 
 ## bin/worktree
 

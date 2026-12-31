@@ -1,4 +1,5 @@
 require "test_helper"
+require "open3"
 require "socket"
 require "stringio"
 require "railtree/setup"
@@ -148,6 +149,15 @@ class SetupTest < Minitest::Test
     assert status.success?, output
     assert_equal [ "setup custom" ], calls(@linked)
     assert_includes output, '["two words"]'
+  end
+
+  def test_single_string_setup_command_preserves_embedded_arguments
+    prepare(@linked, "setup" => { "command" => [ "bin/setup --skip-server" ] }, "server" => { "portless" => false })
+
+    output, status = run_script(@linked, "worktree", "setup")
+
+    assert status.success?, output
+    assert_equal [ "setup --skip-server" ], calls(@linked)
   end
 
   def test_disabling_database_isolation_never_forwards_reset_or_runs_implicit_database_setup
@@ -541,7 +551,242 @@ class SetupTest < Minitest::Test
     end
   end
 
+  def test_setup_before_runs_from_app_root_after_linking_and_before_managed_and_copy_setup
+    prepare(@linked,
+      "setup" => {
+        "before" => [ "bin/ensure-services", "--wait", "two words" ],
+        "require_master_key" => true,
+        "seed" => true
+      },
+      "database" => { "strategy" => "clone" },
+      "server" => { "portless" => false })
+    FileUtils.mkdir_p(File.join(@main, "config"))
+    File.write(File.join(@main, "config/master.key"), "main-key")
+    script(@linked, "ensure-services", <<~'RUBY')
+      require "json"
+      File.write(File.join(Dir.pwd, "before.json"), JSON.generate(
+        "cwd" => Dir.pwd,
+        "argv" => ARGV,
+        "linked_key" => File.symlink?("config/master.key"),
+        "custom_env" => ENV["CUSTOM_BEFORE_VAR"],
+        "management" => ENV["RAILTREE_MANAGEMENT"]
+      ))
+      File.open(ENV.fetch("STARTUP_CALLS"), "a") { |file| file.puts(["ensure-services", *ARGV].join(" ")) }
+    RUBY
+
+    output, status = run_script(@linked, "worktree", "setup",
+      variables: { "RAILS_MASTER_KEY" => nil, "CUSTOM_BEFORE_VAR" => "present" })
+
+    assert status.success?, output
+    assert_equal [ "ensure-services --wait two words", "rails railtree:pre_setup", "setup --skip-server", "rails db:seed", "rails db:prepare" ], calls(@linked)
+    recorded = JSON.parse(File.read(File.join(@linked, "before.json")))
+    assert_equal @linked, recorded.fetch("cwd")
+    assert_equal [ "--wait", "two words" ], recorded.fetch("argv")
+    assert_equal true, recorded.fetch("linked_key")
+    assert_equal "present", recorded.fetch("custom_env")
+    assert_equal "1", recorded.fetch("management")
+
+    # Single-element command arrays with spaces must execute directly without shell splitting.
+    File.delete(File.join(@linked, "calls"))
+    File.unlink(File.join(@linked, "bin/setup"))
+    prepare_config(@linked, "setup" => { "before" => [ "bin/ensure services" ] }, "server" => { "portless" => false })
+    script(@linked, "ensure services", <<~'RUBY')
+      File.open(ENV.fetch("STARTUP_CALLS"), "a") { |file| file.puts("ensure services") }
+    RUBY
+    output, status = run_script(@linked, "worktree", "setup")
+    assert status.success?, output
+    assert_equal [ "ensure services", "rails railtree:setup", "rails db:prepare" ], calls(@linked)
+  end
+
+  def test_setup_before_runs_once_for_up_reset_main_setup_and_custom_command
+    prepare(@linked, "setup" => { "before" => [ "bin/ensure-services" ] })
+    script(@linked, "ensure-services", 'File.open(ENV.fetch("STARTUP_CALLS"), "a") { |file| file.puts("ensure-services") }')
+
+    output, status = run_script(@linked, "worktree", "up")
+    assert status.success?, output
+    assert_equal [ "ensure-services", "portless get #{service_name(@linked)} --no-worktree", "setup --skip-server", "rails db:prepare", "portless #{service_name(@linked)} bin/dev" ], calls(@linked)
+
+    File.delete(File.join(@linked, "calls"))
+    output, status = run_script(@linked, "worktree", "reset")
+    assert status.success?, output
+    assert_equal [ "ensure-services", "portless get #{service_name(@linked)} --no-worktree", "setup --skip-server --reset", "rails db:reset" ], calls(@linked)
+
+    prepare(@main, "setup" => { "before" => [ "bin/ensure-services" ] }, "server" => { "portless" => false })
+    script(@main, "ensure-services", 'File.open(ENV.fetch("STARTUP_CALLS"), "a") { |file| file.puts("ensure-services") }')
+    output, status = run_script(@main, "worktree", "setup")
+    assert status.success?, output
+    assert_equal [ "ensure-services", "setup --skip-server" ], calls(@main)
+
+    File.delete(File.join(@linked, "calls"))
+    prepare_config(@linked, "setup" => { "before" => [ "bin/ensure-services" ], "command" => [ "bin/setup", "custom" ] }, "server" => { "portless" => false })
+    output, status = run_script(@linked, "worktree", "setup")
+    assert status.success?, output
+    assert_equal [ "ensure-services", "setup custom" ], calls(@linked)
+
+    File.delete(File.join(@linked, "calls"))
+    prepare_config(@linked, "database" => false, "setup" => { "before" => [ "bin/ensure-services" ] }, "server" => { "portless" => false })
+    output, status = run_script(@linked, "worktree", "setup")
+    assert status.success?, output
+    assert_equal [ "ensure-services" ], calls(@linked)
+  end
+
+  def test_setup_before_respects_agent_hook_routing_and_skip
+    prepare(@main, "setup" => { "before" => [ "bin/ensure-services" ] })
+    script(@main, "ensure-services", 'File.open(ENV.fetch("STARTUP_CALLS"), "a") { |file| file.puts("ensure-services") }')
+    output, status = run_script(@main, "worktree", "hook")
+    assert status.success?, output
+    assert_empty output
+    assert_empty calls(@main)
+
+    prepare(@linked, "setup" => { "before" => [ "bin/ensure-services" ] })
+    script(@linked, "ensure-services", <<~'RUBY')
+      puts "starting search service"
+      warn "search service ready"
+      File.open(ENV.fetch("STARTUP_CALLS"), "a") { |file| file.puts("ensure-services") }
+    RUBY
+
+    stdout, stderr, status = run_script_split(@linked, "worktree", "hook")
+    assert status.success?, stderr
+    assert_includes stdout, "App URL: https://#{service_name(@linked)}.localhost"
+    refute_includes stdout, "starting search service"
+    assert_includes stderr, "starting search service"
+    assert_includes stderr, "search service ready"
+    assert_equal "ensure-services", calls(@linked).first
+
+    File.delete(File.join(@linked, "calls"))
+    stdout, _stderr, status = run_script_split(@linked, "worktree", "hook")
+    assert status.success?
+    assert_empty stdout
+    assert_empty calls(@linked)
+  end
+
+  def test_concurrent_hooks_run_setup_before_once_with_database_isolation
+    assert_concurrent_hooks_run_setup_before_once(database: true)
+  end
+
+  def test_concurrent_hooks_run_setup_before_once_without_database_isolation
+    assert_concurrent_hooks_run_setup_before_once(database: false)
+  end
+
+  def test_setup_before_failure_stops_immediately_preserves_output_and_allows_retry
+    prepare(@linked, "setup" => { "before" => [ "bin/ensure-services" ], "seed" => true })
+    store = Railtree::StateStore.new(Railtree::GitWorktree.new(@linked), Railtree::Config.load(@linked))
+    script(@linked, "ensure-services", <<~'RUBY')
+      File.open(ENV.fetch("STARTUP_CALLS"), "a") { |file| file.puts("ensure-services") }
+      if ENV["FAIL_SERVICES"] == "1"
+        puts "checking local services"
+        warn "Search service is not running. Start it before retrying."
+        exit 17
+      end
+      puts "services ready"
+    RUBY
+
+    output, status = run_script(@linked, "worktree", "up", variables: { "FAIL_SERVICES" => "1" })
+    refute status.success?, output
+    assert_includes output, "checking local services"
+    assert_includes output, "Search service is not running. Start it before retrying."
+    assert_includes output, "bin/ensure-services failed"
+    assert_equal [ "ensure-services" ], calls(@linked)
+    refute File.exist?(store.setup_marker_path)
+
+    stdout, stderr, status = run_script_split(@linked, "worktree", "hook", variables: { "FAIL_SERVICES" => "1" })
+    refute status.success?, stderr
+    assert_empty stdout
+    assert_includes stderr, "checking local services"
+    assert_includes stderr, "Search service is not running. Start it before retrying."
+    assert_includes stderr, "bin/ensure-services failed"
+    refute File.exist?(store.setup_marker_path)
+
+    File.delete(File.join(@linked, "calls"))
+    stdout, stderr, status = run_script_split(@linked, "worktree", "hook")
+    assert status.success?, stderr
+    assert_includes stdout, "App URL:"
+    assert_includes stderr, "services ready"
+    assert File.exist?(store.setup_marker_path)
+    assert_equal "ensure-services", calls(@linked).first
+
+    # Failing setup.before on a rerun clears the marker so hook retries.
+    File.delete(File.join(@linked, "calls"))
+    output, status = run_script(@linked, "worktree", "setup", variables: { "FAIL_SERVICES" => "1" })
+    refute status.success?, output
+    assert_equal [ "ensure-services" ], calls(@linked)
+    refute File.exist?(store.setup_marker_path)
+    info_output, info_status = run_script(@linked, "worktree", "info", "--json")
+    assert info_status.success?, info_output
+    assert_equal false, JSON.parse(info_output).fetch("setup_completed")
+
+    File.delete(File.join(@linked, "calls"))
+    stdout, stderr, status = run_script_split(@linked, "worktree", "hook")
+    assert status.success?, stderr
+    assert_includes stdout, "App URL:"
+    assert File.exist?(store.setup_marker_path)
+    assert_equal "ensure-services", calls(@linked).first
+  end
+
+  def test_setup_before_runs_after_master_key_and_replacement_checks
+    prepare(@linked, "setup" => { "before" => [ "bin/ensure-services" ], "require_master_key" => true })
+    script(@linked, "ensure-services", 'File.open(ENV.fetch("STARTUP_CALLS"), "a") { |file| file.puts("ensure-services") }')
+
+    output, status = run_script(@linked, "worktree", "setup", variables: { "RAILS_MASTER_KEY" => nil })
+    refute status.success?, output
+    assert_includes output, "Missing credentials key"
+    assert_empty calls(@linked)
+
+    assert run_script(@linked, "worktree", "setup").last.success?
+    git(@main, "worktree", "remove", "--force", @linked)
+    git(@main, "worktree", "add", "--quiet", "--detach", @linked)
+    prepare(@linked, "setup" => { "before" => [ "bin/ensure-services" ] })
+    script(@linked, "ensure-services", 'File.open(ENV.fetch("STARTUP_CALLS"), "a") { |file| file.puts("ensure-services") }')
+
+    output, status = run_script(@linked, "worktree", "setup")
+    refute status.success?, output
+    assert_includes output, "Previous checkout"
+    assert_empty calls(@linked)
+  end
+
+  def test_setup_before_does_not_run_for_test_setup_server_cleanup_or_diagnostics
+    prepare(@linked, "setup" => { "before" => [ "bin/ensure-services" ] }, "database" => { "strategy" => "seeded" }, "server" => { "portless" => false })
+    script(@linked, "ensure-services", 'File.open(ENV.fetch("STARTUP_CALLS"), "a") { |file| file.puts("ensure-services") }')
+
+    output, status = run_script(@linked, "worktree", "setup", variables: { "RAILS_ENV" => "test" })
+    assert status.success?, output
+    assert_equal [ "setup --skip-server" ], calls(@linked)
+    File.delete(File.join(@linked, "calls"))
+
+    output, status = run_script(@linked, "worktree", "server")
+    assert status.success?, output
+    assert_equal [ "dev" ], calls(@linked)
+    File.delete(File.join(@linked, "calls"))
+
+    [ [ "prune", "--dry-run" ], [ "archive" ], [ "info" ], [ "doctor" ], [ "template", "status" ] ].each do |args|
+      run_script(@linked, "worktree", *args)
+      refute_includes calls(@linked), "ensure-services", "Expected #{args.inspect} to skip setup.before"
+      FileUtils.rm_f(File.join(@linked, "calls"))
+    end
+  end
+
   private
+    def assert_concurrent_hooks_run_setup_before_once(database:)
+      prepare(@linked, "database" => database, "setup" => { "before" => [ "bin/ensure-services" ] })
+      store = Railtree::StateStore.new(Railtree::GitWorktree.new(@linked), "app")
+      script(@linked, "ensure-services", <<~RUBY)
+        File.open(#{store.setup_lock_path.inspect}, "a") do |lock|
+          abort "setup.before ran without the checkout lock" if lock.flock(File::LOCK_EX | File::LOCK_NB)
+        end
+        File.open(ENV.fetch("STARTUP_CALLS"), "a") { |file| file.puts("ensure-services") }
+      RUBY
+
+      results = Array.new(2) { Thread.new { run_script_split(@linked, "worktree", "hook") } }.map(&:value)
+
+      results.each { |_stdout, stderr, status| assert status.success?, stderr }
+      assert_equal 1, results.count { |stdout, _stderr, _status| stdout.empty? }
+      assert_equal 1, calls(@linked).count("ensure-services")
+    end
+
+    def prepare_config(path, settings = {})
+      defaults = { "name" => "app", "server" => { "portless" => true } }
+      File.write(File.join(path, "config/railtree.yml"), defaults.merge(settings).to_yaml)
+    end
     def prepare(path, settings = {})
       %w[bin config].each { |directory| FileUtils.mkdir_p(File.join(path, directory)) }
       defaults = { "name" => "app", "server" => { "portless" => true } }
@@ -588,11 +833,9 @@ class SetupTest < Minitest::Test
       [ output, $? ]
     end
 
-    def run_script_split(path, command, *arguments)
-      error = File.join(@directory, "stderr")
-      stdout = IO.popen([ environment(path, {}), RbConfig.ruby, File.join(path, "bin", command), *arguments ],
-        chdir: @directory, err: error, &:read)
-      [ stdout, File.read(error), $? ]
+    def run_script_split(path, command, *arguments, variables: {})
+      Open3.capture3(environment(path, variables), RbConfig.ruby, File.join(path, "bin", command), *arguments,
+        chdir: @directory)
     end
 
     def calls(path)

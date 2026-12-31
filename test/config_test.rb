@@ -16,6 +16,7 @@ class ConfigTest < Minitest::Test
     assert_equal true, config.isolation.cache?
     assert_equal true, config.isolation.action_cable?
     assert_equal true, config.isolation.active_job?
+    assert_nil config.setup.before
     assert_nil config.setup.command
     assert_equal [ "config/master.key" ], config.setup.link_files
     assert_equal false, config.setup.require_master_key?
@@ -195,5 +196,44 @@ class ConfigTest < Minitest::Test
     assert_equal 5, config.database.seeded.cache_size
     assert_equal 43_200, config.database.seeded.max_age_seconds
     assert_nil config.database.clone
+  end
+
+  def test_validates_setup_before_command_array
+    path = File.join(@linked, Railtree::Config::FILE)
+    FileUtils.mkdir_p(File.dirname(path))
+    File.write(path, {
+      "name" => "shop",
+      "setup" => { "before" => [ "bin/ensure-services", "--wait", "" ] }
+    }.to_yaml)
+
+    config = Railtree::Config.load(@linked)
+    assert_equal [ "bin/ensure-services", "--wait", "" ], config.setup.before
+    assert config.setup.before.frozen?
+    assert_equal [ "bin/ensure-services", "--wait", "" ], Railtree::Config.load(@linked, strategy: "clone").setup.before
+    assert_equal [ "bin/ensure-services", "--wait", "" ], Railtree::Config.load(@linked, strategy: "seeded").setup.before
+
+    assert_nil Railtree::Config.new("name" => "shop", "setup" => { "before" => nil }).setup.before
+    [
+      { "name" => "shop", "setup" => { "before" => [ "bin/ensure-services" ], "command" => [ "bin/custom" ] } },
+      { "name" => "shop", "setup" => { "before" => [ "bin/ensure-services" ] }, "database" => false },
+      { "name" => "shop", "setup" => { "before" => [ "bin/ensure-services" ] }, "database" => { "strategy" => "clone" } },
+      { "name" => "shop", "setup" => { "before" => [ "bin/ensure-services" ] }, "database" => { "strategy" => "seeded" } }
+    ].each do |settings|
+      assert_equal settings.dig("setup", "before"), Railtree::Config.new(settings).setup.before
+    end
+
+    [ "bin/ensure-services", true, 123, {}, [], [ 123 ], [ "" ], [ "bin/ensure-services", 1 ] ].each do |invalid|
+      error = assert_raises(Railtree::Error) do
+        Railtree::Config.new("name" => "shop", "setup" => { "before" => invalid })
+      end
+      assert_includes error.message, "Use an array of command arguments for setup.before."
+    end
+
+    [ [ "setup", "command" ], [ "server", "command" ] ].each do |section, key|
+      error = assert_raises(Railtree::Error) do
+        Railtree::Config.new("name" => "shop", section => { key => [ "" ] })
+      end
+      assert_includes error.message, "Use an array of command arguments for #{section}.#{key}."
+    end
   end
 end

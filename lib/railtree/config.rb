@@ -15,7 +15,7 @@ module Railtree
     TOP_LEVEL_KEYS = %w[name server setup database isolation].freeze
     ISOLATION_DEFAULTS = { "cache" => true, "action_cable" => true, "active_job" => true }.freeze
     SERVER_KEYS = %w[portless service_name port_range command hostname services].freeze
-    SETUP_KEYS = %w[command link_files require_master_key seed notes provision].freeze
+    SETUP_KEYS = %w[before command link_files require_master_key seed notes provision].freeze
     DATABASE_KEYS = %w[strategy prune external url_overrides server_url_overrides clone seeded].freeze
     CLONE_KEYS = %w[roles on_busy copy_uploads].freeze
     SEEDED_KEYS = %w[seed_file dependencies max_age cache_size].freeze
@@ -40,7 +40,7 @@ module Railtree
       def active_job? = active_job
     end
 
-    Setup = Data.define(:command, :link_files, :require_master_key, :provision, :seed, :notes) do
+    Setup = Data.define(:before, :command, :link_files, :require_master_key, :provision, :seed, :notes) do
       def require_master_key? = require_master_key
       def provision? = provision
       def seed? = seed
@@ -172,7 +172,7 @@ module Railtree
 
       def validate_command!(command, key)
         return if command.nil?
-        unless command.is_a?(Array) && command.any? && command.all?(String)
+        unless command.is_a?(Array) && command.any? && command.all?(String) && !command.first.empty?
           raise Error, "Use an array of command arguments for #{key}."
         end
       end
@@ -239,6 +239,8 @@ module Railtree
       def build_setup(raw)
         settings = raw.nil? ? {} : raw
         check_keys!(settings, SETUP_KEYS, "setup")
+        before = settings["before"]
+        validate_command!(before, "setup.before")
         command = settings["command"]
         validate_command!(command, "setup.command")
 
@@ -257,6 +259,7 @@ module Railtree
         end
 
         Setup.new(
+          before: before&.dup&.freeze,
           command: command&.dup&.freeze,
           link_files: link_files.dup.freeze,
           require_master_key:,

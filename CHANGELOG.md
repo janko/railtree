@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.4.0
+
+- Add an optional `setup.before` command array in `config/railtree.yml` to run a
+  prerequisite command (such as verifying or starting local services) from the
+  application root after linking files and before database cleanup, copying,
+  preparation, seeding, or `setup.command`. It runs once per development setup
+  (`setup`, `up`, `reset`, and `hook` when setup runs) inside the checkout lock,
+  preserves environment and agent-hook output routing, and stops immediately on
+  failure while leaving setup incomplete for retry.
+
 ## 1.3.0
 
 - Add `database.clone.on_busy: snapshot`, which keeps a sealed copy of each cloned

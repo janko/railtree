@@ -42,7 +42,7 @@
   <main class="wrap">
     <section class="hero" aria-labelledby="title">
       <div>
-        <a class="text-link release" href="https://github.com/justinko/railtree/releases/tag/v1.3.0">Railtree 1.3 is available <svg aria-hidden="true"><use href="#external"/></svg></a>
+        <a class="text-link release" href="https://github.com/justinko/railtree/releases/tag/v1.4.0">Railtree 1.4 is available <svg aria-hidden="true"><use href="#external"/></svg></a>
         <h1 id="title">Full <em>isolation</em> <br>for every Rails <br>worktree.</h1>
         <p>Run two copies of your Rails app side by side. Sign in as a shopper in one tab and an admin in another. Run migrations while a coding agent runs tests on a separate database.</p>
         <div class="actions">
@@ -145,6 +145,7 @@ git commit -m "Set up Railtree"</code></pre>
 cd ../checkout
 bin/worktree</code></pre>
         <p>Railtree prepares the databases, prints the URL, and runs your existing <code>bin/dev</code> or falls back to <code>bin/rails server</code>. Your launcher needs to honor <code>PORT</code>.</p>
+        <p>If database preparation or seeding depends on local services, set <a href="https://github.com/justinko/railtree#prerequisite-setup-command"><code>setup.before: [bin/ensure-services]</code></a> in <code>config/railtree.yml</code> to verify or start them without editing <code>bin/setup</code>.</p>
 
         <h3 id="doctor">Check isolation before launch</h3>
         <p>To inspect a new checkout before starting the server, run these commands in place of <code>bin/worktree</code>.</p>

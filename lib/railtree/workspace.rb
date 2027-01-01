@@ -180,9 +180,9 @@ module Railtree
       end
     end
 
-    # Even a fresh setup can overlap a one-time copy in the same checkout.
+    # Serialize prerequisite hooks and database setup, including one-time copies.
     def with_checkout_lock(action = nil)
-      lock_setup = !action && config.database.enabled?
+      lock_setup = !action && (config.database.enabled? || config.setup.before)
       return yield unless linked_development? && (action == "archive" || lock_setup)
 
       store.with_lock(store.setup_lock_path, "Cannot lock worktree setup") { yield }
@@ -196,8 +196,11 @@ module Railtree
       }
     end
 
-    def run_command(variables, *arguments, out:)
-      system(variables.merge(Env::MANAGEMENT => "1"), *arguments, out:) || raise(Error, "#{arguments.join(" ")} failed")
+    def run_command(variables, *arguments, out:, literal: false)
+      executable, *rest = arguments
+      program = literal ? [ executable, executable ] : executable
+      system(variables.merge(Env::MANAGEMENT => "1"), program, *rest, out:) ||
+        raise(Error, "#{arguments.join(" ")} failed")
     end
 
     def run_cleanup(action, dry_run: false, force: false, out: nil)

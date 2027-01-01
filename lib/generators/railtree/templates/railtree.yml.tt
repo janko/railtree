@@ -15,6 +15,7 @@ isolation:
 
 setup:
   link_files: [config/master.key]
+  # before: [bin/ensure-services]
   # command: [bin/prepare-worktree]
 <% if !defined?(ActiveRecord::Railtie) -%>
 

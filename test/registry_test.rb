@@ -163,6 +163,10 @@ class RegistryTest < Minitest::Test
     git(@main, "worktree", "remove", @linked)
     git(@main, "worktree", "add", "--quiet", "--detach", other)
 
+    dry_run = []
+    @registry.cleanup("prune", dry_run: true) { |entry| dry_run << entry.fetch("identity") }
+    assert_equal [ @tree.identity ], dry_run
+
     removed = []
     @registry.cleanup("prune") { |entry| removed << entry.fetch("identity") }
     assert_equal [ @tree.identity ], removed
@@ -174,7 +178,7 @@ class RegistryTest < Minitest::Test
     respelled = File.join(@directory, File.basename(@linked).upcase)
     git(@main, "worktree", "remove", @linked)
 
-    capture_io do
+    _, warning = capture_io do
       assert_raises(Railtree::Error) do
         @registry.cleanup("prune") do |_, verify|
           git(@main, "worktree", "add", "--quiet", "--detach", respelled)
@@ -184,6 +188,7 @@ class RegistryTest < Minitest::Test
         end
       end
     end
+    assert_includes warning, "Worktree reappeared"
     assert entries.key?(@linked)
   end
 

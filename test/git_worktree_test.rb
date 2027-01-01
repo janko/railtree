@@ -108,7 +108,8 @@ class GitWorktreeTest < Minitest::Test
     symlinked = File.join(link_parent, "feature")
     File.write(File.join(GitWorktree.new(worktree).git_dir, "gitdir"), "#{symlinked}/.git\n")
 
-    assert_equal "worktree #{symlinked}", GitWorktree.new(@main).inventory.last.first
+    assert_equal [ "worktree #{@main}", "worktree #{@linked}", "worktree #{symlinked}" ].sort,
+      GitWorktree.new(@main).inventory.map(&:first).sort
   end
 
   def test_real_git_worktree_add_from_respelled_main_resolves_main_root_and_links_files

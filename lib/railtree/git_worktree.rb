@@ -92,12 +92,15 @@ module Railtree
     private
       # Git keeps the spelling used when a worktree was added. On a case-insensitive
       # filesystem that can differ from File.realpath. Other differences, such as a
-      # symlink in place of the checkout, stay visible to the registry's checks.
+      # symlink in the checkout path, stay visible to the registry's checks.
       def canonical_case(path)
-        return path if File.symlink?(path) || !File.directory?(path)
+        return path unless File.directory?(path)
+        Pathname(path).ascend { |ancestor| return path if ancestor.symlink? }
 
         canonical = File.realpath(path)
         canonical.casecmp?(path) ? canonical : path
+      rescue Errno::ENOENT, Errno::ENOTDIR
+        path
       end
 
       # Resolve gitdir and commondir directly in Ruby to avoid spawning a git

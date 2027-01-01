@@ -96,6 +96,41 @@ class GitWorktreeTest < Minitest::Test
     assert_equal "worktree #{@linked}", GitWorktree.new(@main).inventory.last.first
   end
 
+  def test_inventory_does_not_follow_a_case_only_parent_symlink
+    real_parent = File.join(@directory, "Code")
+    link_parent = File.join(@directory, "code")
+    FileUtils.mkdir_p(real_parent)
+    skip "Requires a case-sensitive filesystem" if File.directory?(link_parent)
+
+    File.symlink(real_parent, link_parent)
+    worktree = File.join(real_parent, "feature")
+    git(@main, "worktree", "add", "--quiet", "--detach", worktree)
+    symlinked = File.join(link_parent, "feature")
+    File.write(File.join(GitWorktree.new(worktree).git_dir, "gitdir"), "#{symlinked}/.git\n")
+
+    assert_equal "worktree #{symlinked}", GitWorktree.new(@main).inventory.last.first
+  end
+
+  def test_real_git_worktree_add_from_respelled_main_resolves_main_root_and_links_files
+    respelled_main = File.join(@directory, File.basename(@main).upcase)
+    skip "Requires a case-insensitive filesystem" unless File.directory?(respelled_main)
+
+    parent = File.join(@directory, "MixedCase")
+    FileUtils.mkdir_p(parent)
+    respelled_parent = File.join(@directory, "mixedcase")
+    git(respelled_main, "worktree", "add", "--quiet", "--detach", File.join(respelled_parent, "feature"))
+    added = File.join(parent, "feature")
+    FileUtils.mkdir_p(File.join(@main, "config"))
+    File.write(File.join(@main, "config/master.key"), "main-key")
+
+    tree = GitWorktree.new(added)
+    assert_equal @main, tree.main_root
+    assert_equal [ "worktree #{@main}", "worktree #{@linked}", "worktree #{added}" ].sort,
+      tree.inventory.map(&:first).sort
+    assert tree.link_file("config/master.key")
+    assert_equal "main-key", File.read(File.join(added, "config/master.key"))
+  end
+
   def test_long_and_unusual_checkout_names_produce_valid_database_identifiers
     path = File.join(@directory, "雪 !\n" + "long-name" * 15)
     git(@main, "worktree", "add", "--quiet", "--detach", path)

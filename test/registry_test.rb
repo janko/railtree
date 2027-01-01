@@ -155,6 +155,38 @@ class RegistryTest < Minitest::Test
     assert_equal [ @linked ], entries.keys
   end
 
+  def test_prunes_a_removed_checkout_when_another_live_checkout_differs_only_by_case
+    other = File.join(@directory, File.basename(@linked).upcase)
+    skip "Requires a case-sensitive filesystem" if File.directory?(other)
+
+    @registry.candidates("prune")
+    git(@main, "worktree", "remove", @linked)
+    git(@main, "worktree", "add", "--quiet", "--detach", other)
+
+    removed = []
+    @registry.cleanup("prune") { |entry| removed << entry.fetch("identity") }
+    assert_equal [ @tree.identity ], removed
+    assert_equal [ other ], entries.keys
+  end
+
+  def test_verify_rejects_cleanup_when_a_missing_checkout_reappears_under_a_different_case
+    @registry.candidates("prune")
+    respelled = File.join(@directory, File.basename(@linked).upcase)
+    git(@main, "worktree", "remove", @linked)
+
+    capture_io do
+      assert_raises(Railtree::Error) do
+        @registry.cleanup("prune") do |_, verify|
+          git(@main, "worktree", "add", "--quiet", "--detach", respelled)
+          FileUtils.rm_rf(respelled)
+          verify.call
+          flunk
+        end
+      end
+    end
+    assert entries.key?(@linked)
+  end
+
   def test_replacement_can_only_be_reclaimed_by_its_own_setup
     @registry.candidates("prune")
     before = entries
